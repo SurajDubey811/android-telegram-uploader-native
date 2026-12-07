@@ -4,6 +4,8 @@ import android.os.Build
 import com.suraj.telethonuploader.core.common.AppDispatchers
 import com.suraj.telethonuploader.core.common.Formatting
 import com.suraj.telethonuploader.core.common.RedactingLogger
+import com.suraj.telethonuploader.core.network.ConnectivityObserver
+import com.suraj.telethonuploader.core.network.NetworkState
 import com.suraj.telethonuploader.core.storage.AppDirectoryProvider
 import com.suraj.telethonuploader.core.storage.CredentialStore
 import com.suraj.telethonuploader.domain.model.ChannelPermissionStatus
@@ -165,6 +167,7 @@ class TdLibTelegramGateway @Inject constructor(
     private val transport: TdClientTransport,
     private val credentialStore: CredentialStore,
     private val directoryProvider: AppDirectoryProvider,
+    private val connectivityObserver: ConnectivityObserver,
     private val dispatchers: AppDispatchers,
     private val logger: RedactingLogger,
 ) : TelegramGateway {
@@ -172,6 +175,7 @@ class TdLibTelegramGateway @Inject constructor(
     private val scope = CoroutineScope(SupervisorJob() + dispatchers.io)
     private val initMutex = Mutex()
     private var updatesCollectorJob: Job? = null
+    private var networkSyncJob: Job? = null
 
     private val _authState = MutableStateFlow<TelegramAuthState>(TelegramAuthState.Unconfigured)
     override val authState: StateFlow<TelegramAuthState> = _authState.asStateFlow()
@@ -212,7 +216,25 @@ class TdLibTelegramGateway @Inject constructor(
                 }
             }
             transport.ensureStarted(credentials, directoryProvider.tdlibRootDir())
+            syncNetworkTypeToTdLib(connectivityObserver.currentState())
+            if (networkSyncJob == null) {
+                networkSyncJob = scope.launch {
+                    connectivityObserver.networkState.collect { state ->
+                        syncNetworkTypeToTdLib(state)
+                    }
+                }
+            }
         }
+    }
+
+    private suspend fun syncNetworkTypeToTdLib(state: NetworkState) {
+        val tdNetworkType: TdApi.NetworkType = when {
+            !state.isConnected -> TdApi.NetworkTypeNone()
+            state.isWifi || state.isUnmeteredWifi -> TdApi.NetworkTypeWiFi()
+            state.isMetered -> TdApi.NetworkTypeMobile()
+            else -> TdApi.NetworkTypeOther()
+        }
+        runCatching { transport.send(TdApi.SetNetworkType(tdNetworkType)) }
     }
 
     private suspend fun handleAuthStateUpdate(state: TdApi.AuthorizationState) {
@@ -235,6 +257,7 @@ class TdLibTelegramGateway @Inject constructor(
                 )
             }
             is TdApi.AuthorizationStateReady -> {
+                syncNetworkTypeToTdLib(connectivityObserver.currentState())
                 val account = runCatching { fetchCurrentAccount() }.getOrElse {
                     TelegramAccount(
                         userId = 0L,

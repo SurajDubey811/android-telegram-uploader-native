@@ -17,6 +17,7 @@ data class NetworkState(
     val isUnmeteredWifi: Boolean = false,
     val isMetered: Boolean = false,
     val description: String = "Checking...",
+    val isWifi: Boolean = false,
 ) {
     fun permitsUpload(wifiOnly: Boolean): Boolean {
         if (!isConnected) return false
@@ -97,6 +98,7 @@ class AndroidConnectivityMonitor @Inject constructor(
             isUnmeteredWifi = hasInternet && isWifi && isUnmetered,
             isMetered = hasInternet && !isUnmetered,
             description = desc,
+            isWifi = hasInternet && isWifi,
         )
     }
 }

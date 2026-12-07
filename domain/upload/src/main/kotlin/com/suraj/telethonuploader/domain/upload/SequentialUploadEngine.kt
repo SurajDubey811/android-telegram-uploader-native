@@ -850,6 +850,7 @@ class SequentialUploadEngine @Inject constructor(
 
         while (true) {
             val sendStartMs = clock.nowMs()
+            val speedEstimator = RollingSpeedEstimator(sendStartMs)
             synchronized(progressLock) {
                 val existingNextName = _progress.value.nextStagingFileName
                 val existingNextBytes = _progress.value.nextStagingBytes
@@ -885,8 +886,7 @@ class SequentialUploadEngine @Inject constructor(
                     thumbnailWidth = verifiedStage.thumbnailWidth,
                     thumbnailHeight = verifiedStage.thumbnailHeight,
                     onUploadProgress = { uploadedBytes, totalBytes ->
-                        val elapsedSec = max(0.25, (clock.nowMs() - sendStartMs) / 1000.0)
-                        val speed = uploadedBytes / elapsedSec
+                        val speed = speedEstimator.record(clock.nowMs(), uploadedBytes)
                         val currentRemaining = (totalBytes - uploadedBytes).coerceAtLeast(0L)
                         val eta = if (speed > 0.0) (currentRemaining / speed).toLong().coerceAtLeast(0L) else null
                         val otherRemaining = (remainingQueueBytesCounter.get() - item.sizeBytes).coerceAtLeast(0L)
@@ -1067,6 +1067,33 @@ class SequentialUploadEngine @Inject constructor(
 
     companion object {
         private const val TAG = "SequentialUploadEngine"
+    }
+}
+
+internal class RollingSpeedEstimator(
+    startMs: Long,
+    private val windowMs: Long = 6_000L,
+) {
+    private val samples = ArrayDeque<Pair<Long, Long>>().apply {
+        addLast(startMs to 0L)
+    }
+
+    @Synchronized
+    fun record(nowMs: Long, bytesTransferred: Long): Double {
+        val last = samples.lastOrNull()
+        if (last != null && nowMs <= last.first) {
+            samples[samples.lastIndex] = last.first to max(last.second, bytesTransferred)
+        } else {
+            samples.addLast(nowMs to bytesTransferred)
+        }
+        while (samples.size > 2 && nowMs - samples.first().first > windowMs) {
+            samples.removeFirst()
+        }
+        val first = samples.first()
+        val newest = samples.last()
+        val deltaBytes = (newest.second - first.second).coerceAtLeast(0L)
+        val deltaSec = max(0.25, (newest.first - first.first) / 1000.0)
+        return deltaBytes / deltaSec
     }
 }
 

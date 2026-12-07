@@ -426,6 +426,17 @@ class SequentialUploadEngineTest {
         assertEquals(UploadStatus.PENDING, store.getById(2L)!!.status)
     }
 
+    @Test
+    fun rollingSpeedEstimatorUsesRecentWindowInsteadOfStaleStart() {
+        val estimator = RollingSpeedEstimator(startMs = 0L, windowMs = 6_000L)
+        // Slow initial 1 MB over 10 seconds
+        estimator.record(10_000L, 1_000_000L)
+        // Fast burst of +4 MB over next 2 seconds (10s -> 12s)
+        val speed = estimator.record(12_000L, 5_000_000L)
+        // Window (10s -> 12s): 4_000_000 / 2s = 2_000_000 B/s (vs cumulative 5_000_000 / 12s = 416_666 B/s)
+        assertEquals(2_000_000.0, speed, 1.0)
+    }
+
     init {
         // Connect mediaStage global ordering with store for assertTrue(commitIdx < deleteIdx)
     }

@@ -30,6 +30,7 @@ android {
 
 dependencies {
     implementation(project(":core:common"))
+    implementation(project(":core:network"))
     implementation(project(":core:storage"))
     implementation(project(":domain:model"))
     implementation(project(":domain:upload"))

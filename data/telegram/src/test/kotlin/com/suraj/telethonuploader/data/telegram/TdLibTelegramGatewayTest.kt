@@ -3,6 +3,8 @@ package com.suraj.telethonuploader.data.telegram
 import com.suraj.telethonuploader.core.common.AppDispatchers
 import com.suraj.telethonuploader.core.common.Clock
 import com.suraj.telethonuploader.core.common.RedactingLogger
+import com.suraj.telethonuploader.core.network.ConnectivityObserver
+import com.suraj.telethonuploader.core.network.NetworkState
 import com.suraj.telethonuploader.core.storage.AppDirectoryProvider
 import com.suraj.telethonuploader.core.storage.CredentialStore
 import com.suraj.telethonuploader.domain.model.TelegramAuthState
@@ -10,8 +12,11 @@ import com.suraj.telethonuploader.domain.model.TelegramCredentials
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.drinkless.tdlib.TdApi
@@ -29,6 +34,7 @@ import org.robolectric.annotation.Config
 import org.junit.runner.RunWith
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -39,6 +45,7 @@ class TdLibTelegramGatewayTest {
     private lateinit var logger: RedactingLogger
     private lateinit var transport: FakeTdClientTransport
     private lateinit var credStore: InMemoryCredentialStore
+    private lateinit var connectivityObserver: FakeConnectivityObserver
     private lateinit var gateway: TdLibTelegramGateway
 
     @Before
@@ -47,10 +54,12 @@ class TdLibTelegramGatewayTest {
         logger = RedactingLogger(object : Clock { override fun nowMs(): Long = 1000L })
         transport = FakeTdClientTransport()
         credStore = InMemoryCredentialStore()
+        connectivityObserver = FakeConnectivityObserver()
         gateway = TdLibTelegramGateway(
             transport = transport,
             credentialStore = credStore,
             directoryProvider = AppDirectoryProvider(context),
+            connectivityObserver = connectivityObserver,
             dispatchers = AppDispatchers(Dispatchers.IO, Dispatchers.Default, Dispatchers.Main),
             logger = logger,
         )
@@ -105,6 +114,30 @@ class TdLibTelegramGatewayTest {
         val redacted = logger.redact("hash=0123456789abcdef0123456789abcdef phone=+15551112222 pass=SuperSecret2FA")
         assertFalse(redacted.contains("0123456789abcdef"))
         assertFalse(redacted.contains("SuperSecret2FA"))
+    }
+
+    @Test
+    fun syncsConnectivityObserverChangesToTdLibSetNetworkType() = runTest {
+        connectivityObserver.stateFlow.value = NetworkState(
+            isConnected = true,
+            isUnmeteredWifi = true,
+            isWifi = true,
+            description = "Wi-Fi (Unmetered)",
+        )
+        gateway.saveCredentialsAndInit(TelegramCredentials(123456, "0123456789abcdef0123456789abcdef"))
+        waitUntil { transport.sentNetworkTypes.any { it is TdApi.NetworkTypeWiFi } }
+
+        connectivityObserver.stateFlow.value = NetworkState(
+            isConnected = true,
+            isUnmeteredWifi = false,
+            isWifi = false,
+            isMetered = true,
+            description = "Cellular",
+        )
+        waitUntil { transport.sentNetworkTypes.any { it is TdApi.NetworkTypeMobile } }
+
+        connectivityObserver.stateFlow.value = NetworkState(isConnected = false, description = "Offline")
+        waitUntil { transport.sentNetworkTypes.any { it is TdApi.NetworkTypeNone } }
     }
 
     @Test
@@ -221,7 +254,9 @@ class TdLibTelegramGatewayTest {
     private suspend fun waitUntil(predicate: () -> Boolean) {
         repeat(50) {
             if (predicate()) return
-            kotlinx.coroutines.delay(20)
+            kotlinx.coroutines.withContext(Dispatchers.Default) {
+                kotlinx.coroutines.delay(20)
+            }
         }
         assertTrue("Condition timed out", predicate())
     }
@@ -246,6 +281,7 @@ private class FakeTdClientTransport : TdClientTransport {
     var chatHistoryMessages: Array<TdApi.Message> = emptyArray()
     var failHistoryWith: Throwable? = null
     var onSendMessage: (suspend (TdApi.SendMessage) -> TdApi.Message)? = null
+    val sentNetworkTypes = CopyOnWriteArrayList<TdApi.NetworkType>()
 
     suspend fun emit(update: TdApi.Update) {
         _updates.emit(update)
@@ -275,6 +311,10 @@ private class FakeTdClientTransport : TdClientTransport {
                 TdApi.Messages(chatHistoryMessages.size, chatHistoryMessages) as T
             }
             is TdApi.SendMessage -> (onSendMessage?.invoke(function) ?: throw IllegalStateException("No handler")) as T
+            is TdApi.SetNetworkType -> {
+                sentNetworkTypes += function.type
+                TdApi.Ok() as T
+            }
             else -> TdApi.Ok() as T
         }
     }
@@ -282,4 +322,10 @@ private class FakeTdClientTransport : TdClientTransport {
     override suspend fun shutdown() {
         started = false
     }
+}
+
+private class FakeConnectivityObserver : ConnectivityObserver {
+    val stateFlow = MutableStateFlow(NetworkState(isConnected = true, isUnmeteredWifi = true, isWifi = true, description = "Wi-Fi"))
+    override val networkState: StateFlow<NetworkState> = stateFlow.asStateFlow()
+    override fun currentState(): NetworkState = stateFlow.value
 }
