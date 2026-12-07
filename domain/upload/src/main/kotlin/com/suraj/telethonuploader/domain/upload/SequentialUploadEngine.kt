@@ -790,6 +790,7 @@ class SequentialUploadEngine @Inject constructor(
                         "${item.fileName} matched uploaded duplicate content (msg ${contentDup.telegramMessageId})",
                     )
                     finalizeCleanupAfterCommit(item.id, verifiedStage.stagedFilePath)
+                    cleanupImportedSourceCopy(item)
                 }
                 return ItemOutcome.DEDUP_MATCHED
             }
@@ -826,6 +827,7 @@ class SequentialUploadEngine @Inject constructor(
                     "${item.fileName} already existed on channel (msg ${existingOnTelegram.messageId}); adopted safely",
                 )
                 finalizeCleanupAfterCommit(item.id, verifiedStage.stagedFilePath)
+                cleanupImportedSourceCopy(item)
             }
             return ItemOutcome.DEDUP_MATCHED
         }
@@ -926,7 +928,9 @@ class SequentialUploadEngine @Inject constructor(
                         "Uploaded ${item.fileName} (msg ${sendResult.messageId})",
                     )
                     finalizeCleanupAfterCommit(item.id, verifiedStage.stagedFilePath)
-                    if (settings.deleteSourceAfterUpload) {
+                    val importedSource = mediaStage.isImportedSourceCopy(item.documentUri)
+                    cleanupImportedSourceCopy(item)
+                    if (settings.deleteSourceAfterUpload && !importedSource) {
                         val deleted = runCatching { mediaStage.deleteSourceDocument(item.documentUri) }.getOrDefault(false)
                         if (deleted) {
                             runCatching { store.markSourceMissing(item.id) }
@@ -1065,6 +1069,21 @@ class SequentialUploadEngine @Inject constructor(
         }
     }
 
+    private suspend fun cleanupImportedSourceCopy(item: UploadItem) {
+        val cleaned = runCatching { mediaStage.cleanupImportedSourceCopy(item.documentUri) }
+            .onFailure { logger.warn(TAG, "Post-upload imported-copy cleanup failed for item=${item.id}", it) }
+            .getOrDefault(false)
+        if (!cleaned) {
+            runCatching {
+                store.recordActivity(
+                    item.id,
+                    "CLEANUP_WARNING",
+                    "Upload confirmed, but the app could not remove its temporary shared-video copy.",
+                )
+            }
+        }
+    }
+
     companion object {
         private const val TAG = "SequentialUploadEngine"
     }
@@ -1148,6 +1167,7 @@ class ReconcileAmbiguousEngine @Inject constructor(
                         runCatching { store.markTempCleaned(item.id) }
                     }
                 }
+                runCatching { mediaStage.cleanupImportedSourceCopy(item.documentUri) }
                 ReconciliationOutcome.MatchedOnTelegram(match.messageId)
             } else {
                 ReconciliationOutcome.ConfirmedMissingFromChannel
@@ -1182,6 +1202,7 @@ class ReconcileAmbiguousEngine @Inject constructor(
                         runCatching { store.markTempCleaned(item.id) }
                     }
                 }
+                runCatching { mediaStage.cleanupImportedSourceCopy(item.documentUri) }
                 ReconciliationOutcome.UpdatedManually(UploadStatus.UPLOADED)
             }
 

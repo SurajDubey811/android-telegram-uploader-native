@@ -42,6 +42,7 @@ import com.suraj.telethonuploader.core.ui.ConfirmationDialog
 import com.suraj.telethonuploader.core.ui.EmptyStateCard
 import com.suraj.telethonuploader.core.ui.SectionCard
 import com.suraj.telethonuploader.core.ui.StatusBadge
+import com.suraj.telethonuploader.core.ui.UploadErrorDetails
 import com.suraj.telethonuploader.domain.model.UploadItem
 
 @Composable
@@ -181,7 +182,7 @@ fun RecoveryScreen(
                             style = MaterialTheme.typography.labelMedium,
                         )
                         item.lastErrorMessage?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary)
+                            UploadErrorDetails(item.status, item.lastErrorCode, err)
                         }
                         if (verifiedMissing) {
                             Text(

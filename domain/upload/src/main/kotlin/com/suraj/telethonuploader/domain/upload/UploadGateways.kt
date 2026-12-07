@@ -80,6 +80,10 @@ interface MediaStageGateway {
     )
 
     suspend fun deleteSourceDocument(documentUri: String): Boolean = false
+
+    suspend fun cleanupImportedSourceCopy(documentUri: String): Boolean = true
+
+    fun isImportedSourceCopy(documentUri: String): Boolean = false
 }
 
 interface TelegramGateway {

@@ -19,6 +19,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -27,6 +31,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.suraj.telethonuploader.domain.model.UploadStatus
+import com.suraj.telethonuploader.domain.model.UploadErrorGuidanceFactory
 
 @Composable
 fun StatusBadge(
@@ -220,5 +225,39 @@ fun KeyValueRow(
             text = value,
             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
         )
+    }
+}
+
+@Composable
+fun UploadErrorDetails(
+    status: UploadStatus,
+    code: String?,
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    val guidance = UploadErrorGuidanceFactory.create(status, code, message)
+    var showTechnicalDetails by remember(code, message) { mutableStateOf(false) }
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(
+            guidance.title,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = if (status == UploadStatus.AMBIGUOUS) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.error,
+        )
+        Text(guidance.explanation, style = MaterialTheme.typography.bodySmall)
+        Text(
+            "Next: ${guidance.nextStep}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        TextButton(onClick = { showTechnicalDetails = !showTechnicalDetails }) {
+            Text(if (showTechnicalDetails) "Hide details" else "Technical details")
+        }
+        if (showTechnicalDetails) {
+            Text(
+                "${code?.takeIf { it.isNotBlank() }?.let { "$it: "}.orEmpty()}$message",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
     }
 }

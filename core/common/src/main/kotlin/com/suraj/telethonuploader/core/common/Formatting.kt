@@ -4,6 +4,18 @@ import java.util.Locale
 import kotlin.math.roundToLong
 
 object Formatting {
+    fun parentFolderPath(relativePath: String, fileName: String): String? {
+        val normalizedPath = relativePath.replace('\\', '/').trim('/')
+        if (normalizedPath.isBlank()) return null
+
+        val normalizedFileName = fileName.replace('\\', '/').substringAfterLast('/').trim()
+        val lastPathSegment = normalizedPath.substringAfterLast('/')
+        if (lastPathSegment != normalizedFileName) return normalizedPath
+
+        return normalizedPath.substringBeforeLast('/', missingDelimiterValue = "")
+            .takeIf { it.isNotBlank() }
+    }
+
     fun formatBytes(bytes: Long): String {
         if (bytes < 0L) return "0 B"
         val units = arrayOf("B", "KB", "MB", "GB", "TB")

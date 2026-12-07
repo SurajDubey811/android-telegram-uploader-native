@@ -17,6 +17,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,6 +39,7 @@ import com.suraj.telethonuploader.domain.model.TelegramAuthState
 
 @Composable
 fun TelegramAuthRoute(
+    onContinueToLibrary: () -> Unit,
     viewModel: TelegramAuthViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -51,6 +53,7 @@ fun TelegramAuthRoute(
         onResolveChannel = viewModel::resolveChannel,
         onLoadChannels = viewModel::loadWritableChannels,
         onCheckPermission = viewModel::recheckSelectedPermission,
+        onContinueToLibrary = onContinueToLibrary,
     )
 }
 
@@ -66,6 +69,7 @@ fun TelegramAuthScreen(
     onResolveChannel: (String) -> Unit,
     onLoadChannels: () -> Unit,
     onCheckPermission: () -> Unit,
+    onContinueToLibrary: () -> Unit = {},
 ) {
     var apiIdInput by remember { mutableStateOf("") }
     var apiHashInput by remember { mutableStateOf("") }
@@ -76,12 +80,49 @@ fun TelegramAuthScreen(
     var channelQuery by remember(state.settings.selectedChannelQuery) {
         mutableStateOf(state.settings.selectedChannelQuery)
     }
+    val accountConnected = state.authState is TelegramAuthState.Ready
+    val channelSelected = state.settings.selectedChannelId != null
+    val setupStep = when {
+        !accountConnected -> 1
+        !channelSelected -> 2
+        else -> 2
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            SectionCard(title = "Telegram Setup · Step $setupStep of 2") {
+                Text(
+                    if (!accountConnected) {
+                        "Connect your Telegram account, then choose a channel where you can post."
+                    } else if (!channelSelected) {
+                        "Your account is connected. Choose a writable channel to continue."
+                    } else {
+                        "Your account and destination are ready. Continue to choose a video folder."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                LinearProgressIndicator(
+                    progress = {
+                        when {
+                            !accountConnected -> 0.5f
+                            !channelSelected -> 0.75f
+                            else -> 1f
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (accountConnected && channelSelected) {
+                    Button(onClick = onContinueToLibrary, modifier = Modifier.fillMaxWidth()) {
+                        Text("Continue: Choose Folder")
+                    }
+                }
+            }
+        }
+
         state.message?.let { msg ->
             item {
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {

@@ -8,6 +8,7 @@ import com.suraj.telethonuploader.core.common.RedactingLogger
 import com.suraj.telethonuploader.core.database.DiscoveryDisposition
 import com.suraj.telethonuploader.core.database.ScanRootEntity
 import com.suraj.telethonuploader.core.database.UploadDao
+import com.suraj.telethonuploader.core.database.UploadItemEntity
 import com.suraj.telethonuploader.core.database.toDomain
 import com.suraj.telethonuploader.core.network.ConnectivityObserver
 import com.suraj.telethonuploader.core.network.NetworkState
@@ -60,6 +61,20 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class SharedInboxVideo(
+    val importId: String,
+    val fileUri: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val lastModifiedMs: Long,
+)
+
+object SharedInboxConstants {
+    const val TREE_URI = "shared://inbox"
+    const val DISPLAY_NAME = "Shared videos"
+}
 
 @Singleton
 class UploadStoreGatewayImpl @Inject constructor(
@@ -333,6 +348,40 @@ class UploadRepository @Inject constructor(
             )
         }
 
+    suspend fun registerSharedVideos(sources: List<SharedInboxVideo>): Int = withContext(dispatchers.io) {
+        if (sources.isEmpty()) return@withContext 0
+        val now = clock.nowMs()
+        val entities = sources.map { source ->
+            val fingerprint = fingerprintGenerator.computeMetadataFingerprint(
+                treeAuthorityKey = "shared:${source.importId}",
+                relativePath = source.fileName,
+                sizeBytes = source.sizeBytes,
+                lastModifiedMs = source.lastModifiedMs,
+            )
+            UploadItemEntity(
+                treeUri = SharedInboxConstants.TREE_URI,
+                documentUri = source.fileUri,
+                relativePath = source.fileName,
+                fileName = source.fileName,
+                mimeType = source.mimeType,
+                sizeBytes = source.sizeBytes,
+                lastModifiedMs = source.lastModifiedMs,
+                metadataFingerprint = fingerprint,
+                uploadMarker = CaptionMarkerFormatter.buildMarker(fingerprint),
+                createdAtMs = now,
+                updatedAtMs = now,
+            )
+        }
+        dao.insertSharedInboxVideos(
+            inboxTreeUri = SharedInboxConstants.TREE_URI,
+            displayName = SharedInboxConstants.DISPLAY_NAME,
+            entities = entities,
+            nowMs = now,
+        )
+        storeGateway.recordActivity(null, "SCAN", "Imported ${entities.size} shared video(s) into the upload queue")
+        entities.size
+    }
+
     suspend fun dryRun(): DryRunReport {
         val settings = settingsStorage.getCurrentSettings()
         val account = telegram.getCurrentAccount()
@@ -395,6 +444,18 @@ class UploadRepository @Inject constructor(
 
     suspend fun switchActiveFolder(treeUriString: String): ScanSummary {
         dao.activateScanRoot(treeUriString)
+        if (treeUriString == SharedInboxConstants.TREE_URI) {
+            val items = dao.listByTreeUri(treeUriString).filterNot { it.sourceMissing }
+            return ScanSummary(
+                treeUri = treeUriString,
+                totalFound = items.size,
+                newlyAdded = 0,
+                alreadyUploaded = items.count { it.status == UploadStatus.UPLOADED },
+                modifiedOrRequeued = 0,
+                missingMarked = 0,
+                totalBytes = items.sumOf { it.sizeBytes },
+            )
+        }
         return scanFolder(treeUriString, takePermission = false)
     }
 
@@ -482,7 +543,7 @@ class UploadRepository @Inject constructor(
                 dao.listActiveUploadedWithSourceOnDevice()
             } else {
                 dao.listUploadedWithSourceOnDevice()
-            }
+            }.filterNot { it.treeUri == SharedInboxConstants.TREE_URI }
             var deletedCount = 0
             var freedBytes = 0L
             var alreadyMissingCount = 0

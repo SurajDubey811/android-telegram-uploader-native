@@ -26,12 +26,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suraj.telethonuploader.core.common.Formatting
 import com.suraj.telethonuploader.core.ui.EmptyStateCard
 import com.suraj.telethonuploader.core.ui.StatusBadge
+import com.suraj.telethonuploader.core.ui.UploadErrorDetails
 import com.suraj.telethonuploader.domain.model.UploadStatus
 import java.text.DateFormat
 import java.util.Date
@@ -125,7 +127,15 @@ fun HistoryScreen(
                             )
                             StatusBadge(item.status)
                         }
-                        Text(item.relativePath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Formatting.parentFolderPath(item.relativePath, item.fileName)?.let { folderPath ->
+                            Text(
+                                "Folder: $folderPath",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         Text(
                             "${Formatting.formatBytes(item.sizeBytes)} • Marker ${item.uploadMarker}",
                             style = MaterialTheme.typography.labelMedium,
@@ -141,15 +151,7 @@ fun HistoryScreen(
                             )
                         }
                         item.lastErrorMessage?.let { err ->
-                            Text(
-                                text = "${item.lastErrorCode ?: "ERROR"}: $err",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (item.status == UploadStatus.AMBIGUOUS) {
-                                    MaterialTheme.colorScheme.tertiary
-                                } else {
-                                    MaterialTheme.colorScheme.error
-                                },
-                            )
+                            UploadErrorDetails(item.status, item.lastErrorCode, err)
                         }
                         if (item.status == UploadStatus.AMBIGUOUS) {
                             FilledTonalButton(onClick = onOpenRecovery) {

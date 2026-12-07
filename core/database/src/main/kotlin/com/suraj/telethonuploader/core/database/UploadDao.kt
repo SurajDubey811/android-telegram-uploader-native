@@ -288,6 +288,31 @@ interface UploadDao {
     }
 
     @Transaction
+    suspend fun insertSharedInboxVideos(
+        inboxTreeUri: String,
+        displayName: String,
+        entities: List<UploadItemEntity>,
+        nowMs: Long,
+    ): List<Long> {
+        val existingRoot = getScanRoot(inboxTreeUri)
+        deactivateOtherScanRoots(inboxTreeUri)
+        val ids = entities.map { insertItem(it) }
+        val existingCount = listByTreeUri(inboxTreeUri).size - ids.size
+        upsertScanRoot(
+            ScanRootEntity(
+                treeUri = inboxTreeUri,
+                displayName = displayName,
+                lastScannedAtMs = nowMs,
+                lastFileCount = existingCount.coerceAtLeast(0) + entities.size,
+                isActive = true,
+                targetChannelId = existingRoot?.targetChannelId,
+                targetChannelLabel = existingRoot?.targetChannelLabel,
+            )
+        )
+        return ids
+    }
+
+    @Transaction
     suspend fun transitionToDownloading(id: Long, nowMs: Long): UploadItemEntity {
         val current = requireNotNull(findById(id)) { "UploadItem id=$id not found" }
         UploadStateMachine.assertCanTransition(current.status, UploadStatus.DOWNLOADING)

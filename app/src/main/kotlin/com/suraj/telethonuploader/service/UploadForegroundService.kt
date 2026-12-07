@@ -25,6 +25,7 @@ import com.suraj.telethonuploader.domain.model.UploadProgressSnapshot
 import com.suraj.telethonuploader.domain.usecase.UploadServiceController
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -169,6 +170,25 @@ class UploadForegroundService : Service() {
         super.onDestroy()
     }
 
+    override fun onTimeout(startId: Int, foregroundServiceType: Int) {
+        logger.warn(TAG, "Data-transfer foreground service reached Android's execution limit")
+        uploadRepository.stopNow()
+        nmNotifyTimeout()
+        progressObserverJob?.cancel()
+        uploadJob?.cancel(CancellationException("Android data-transfer time limit reached"))
+        serviceScope.cancel()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
+    private fun nmNotifyTimeout() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(
+            NOTIFICATION_ID_SUMMARY,
+            buildSummaryNotification("Android paused this long transfer. Open the app to resume; check Recovery if the current video was interrupted."),
+        )
+    }
+
     private fun buildProgressNotification(snap: UploadProgressSnapshot): Notification {
         val openIntent = PendingIntent.getActivity(
             this,
@@ -189,18 +209,29 @@ class UploadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = snap.currentFileName?.let {
+        val title = snap.currentFileName?.let { fileName ->
             val phaseLabel = when (snap.phase) {
-                EnginePhase.STAGING -> "Staging"
-                EnginePhase.UPLOADING -> "Uploading"
-                EnginePhase.WAITING_RETRY_OR_FLOOD -> "Waiting"
-                EnginePhase.PAUSING_AFTER_CURRENT -> "Pausing"
-                else -> "Preparing"
+                EnginePhase.STAGING -> "Preparing video"
+                EnginePhase.UPLOADING -> "Uploading video"
+                EnginePhase.WAITING_RETRY_OR_FLOOD -> "Waiting for Telegram"
+                EnginePhase.PAUSING_AFTER_CURRENT -> "Finishing current video"
+                EnginePhase.PAUSED -> "Uploads paused"
+                EnginePhase.CHECKING_PREREQUISITES -> "Checking upload settings"
+                else -> "Preparing upload"
             }
-            "$phaseLabel: $it"
+            "$phaseLabel · $fileName"
         } ?: "Telegram Video Uploader"
 
-        val progressText = if (snap.currentTotalBytes > 0L) {
+        val progressText = when {
+            snap.phase == EnginePhase.STAGING ->
+                "Copying to private staging storage · ${Formatting.formatBytes(snap.currentBytesTransferred)} / ${Formatting.formatBytes(snap.currentTotalBytes)}"
+            snap.phase == EnginePhase.WAITING_RETRY_OR_FLOOD && snap.floodWaitRemainingSeconds > 0L ->
+                "Telegram asked the app to wait · retry in ${Formatting.formatDurationSeconds(snap.floodWaitRemainingSeconds)}"
+            snap.phase == EnginePhase.WAITING_RETRY_OR_FLOOD ->
+                "A temporary transfer issue occurred · waiting before retry"
+            snap.phase == EnginePhase.PAUSING_AFTER_CURRENT ->
+                "The current video will finish before the queue pauses"
+            snap.currentTotalBytes > 0L -> {
             val pct = (snap.currentFraction * 100f).toInt().coerceIn(0, 100)
             val speed = Formatting.formatSpeed(snap.currentSpeedBytesPerSec)
             val eta = Formatting.formatDurationSeconds(snap.etaSeconds)
@@ -208,9 +239,10 @@ class UploadForegroundService : Service() {
                 val nextPct = (snap.nextStagingFraction * 100f).toInt().coerceIn(0, 100)
                 " • Staging next: $nextName ($nextPct%)"
             }.orEmpty()
-            "$pct% • ${Formatting.formatBytes(snap.currentBytesTransferred)} / ${Formatting.formatBytes(snap.currentTotalBytes)} • $speed • ETA $eta$nextPart"
-        } else {
-            snap.statusMessage
+                val runProgress = if (snap.totalInRun > 1) " · ${snap.processedInRun}/${snap.totalInRun} videos" else ""
+                "$pct% · ${Formatting.formatBytes(snap.currentBytesTransferred)} / ${Formatting.formatBytes(snap.currentTotalBytes)} · $speed · ETA $eta$runProgress$nextPart"
+            }
+            else -> snap.statusMessage
         }
 
         val builder = NotificationCompat.Builder(this, TelethonUploaderApp.CHANNEL_PROGRESS)
@@ -251,7 +283,7 @@ class UploadForegroundService : Service() {
         private const val TAG = "UploadForegroundSvc"
         private const val NOTIFICATION_ID_PROGRESS = 1001
         private const val NOTIFICATION_ID_SUMMARY = 1002
-        private const val WAKE_LOCK_TIMEOUT_MS = 2L * 60L * 60L * 1000L
+        private const val WAKE_LOCK_TIMEOUT_MS = 5L * 60L * 60L * 1000L + 50L * 60L * 1000L
 
         const val ACTION_START_UPLOAD = "com.suraj.telethonuploader.action.START"
         const val ACTION_PAUSE_AFTER_CURRENT = "com.suraj.telethonuploader.action.PAUSE"

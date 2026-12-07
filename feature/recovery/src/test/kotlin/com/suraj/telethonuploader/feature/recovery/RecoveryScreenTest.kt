@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import org.junit.Assert.assertTrue
 import com.suraj.telethonuploader.core.ui.TelethonUploaderTheme
 import com.suraj.telethonuploader.domain.model.ThemeMode
@@ -58,7 +59,7 @@ class RecoveryScreenTest {
         }
 
         // Blind requeue MUST NOT be shown before checking Telegram
-        composeRule.onNodeWithText(" Check Telegram Channel").assertIsDisplayed()
+        composeRule.onNodeWithText(" Check Telegram Channel").performScrollTo().assertIsDisplayed()
         assertTrue(composeRule.onAllNodesWithText("Re-Queue Safely").fetchSemanticsNodes().isEmpty())
         composeRule.onNodeWithText(" Check Telegram Channel").performClick()
         assertEquals(101L, checkedId)
@@ -82,7 +83,7 @@ class RecoveryScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("Re-Queue Safely").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Re-Queue Safely").performScrollTo().assertIsDisplayed().performClick()
         composeRule.onNodeWithText("Confirm Safe Re-Queue?").assertIsDisplayed()
         composeRule.onAllNodesWithText("Re-Queue Safely")[1].performClick()
         assertEquals(101L, requeuedId)

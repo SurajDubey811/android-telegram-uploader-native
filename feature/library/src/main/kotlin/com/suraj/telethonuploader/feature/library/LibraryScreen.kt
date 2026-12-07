@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -34,6 +35,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,11 +55,17 @@ import com.suraj.telethonuploader.core.ui.StatusBadge
 import com.suraj.telethonuploader.domain.model.TargetChannel
 import com.suraj.telethonuploader.domain.model.UploadStatus
 
+data class SharedMediaImportRequest(val requestId: Long, val uriStrings: List<String>)
+
 @Composable
 fun LibraryRoute(
+    shareImportRequest: SharedMediaImportRequest? = null,
     viewModel: LibraryViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(shareImportRequest?.requestId) {
+        shareImportRequest?.let { viewModel.importSharedVideos(it.requestId, it.uriStrings) }
+    }
     val treePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocumentTree(),
     ) { uri: Uri? ->
@@ -77,6 +85,10 @@ fun LibraryRoute(
         onDismissDryRun = viewModel::dismissDryRun,
         onDeleteUploaded = viewModel::deleteUploadedFromPhone,
         onSearchChanged = viewModel::onSearchQueryChanged,
+        onSetItemIncluded = viewModel::setItemIncluded,
+        onIncludeAllPending = viewModel::includeAllPending,
+        onClearPendingSelection = viewModel::clearPendingSelection,
+        onStartSelectedUploads = viewModel::startSelectedUploads,
     )
 }
 
@@ -93,9 +105,17 @@ fun LibraryScreen(
     onDismissDryRun: () -> Unit,
     onDeleteUploaded: () -> Unit,
     onSearchChanged: (String) -> Unit,
+    onSetItemIncluded: (Long, Boolean) -> Unit = { _, _ -> },
+    onIncludeAllPending: () -> Unit = {},
+    onClearPendingSelection: () -> Unit = {},
+    onStartSelectedUploads: () -> Unit = {},
 ) {
     var showDeleteConfirmation by remember { mutableStateOf(false) }
     var showChannelPicker by remember { mutableStateOf(false) }
+    var showUploadConfirmation by remember { mutableStateOf(false) }
+    val selectedPending = state.videos.filter { it.status == UploadStatus.PENDING && !it.isSkipped }
+    val selectedPendingBytes = selectedPending.sumOf { it.sizeBytes }
+    val isSharedInbox = state.activeRoot?.treeUri?.startsWith("shared://") == true
 
     if (showChannelPicker) {
         AlertDialog(
@@ -151,6 +171,26 @@ fun LibraryScreen(
             onDismiss = { showDeleteConfirmation = false },
         )
     }
+    if (showUploadConfirmation) {
+        ConfirmationDialog(
+            title = "Upload selected videos?",
+            message = buildString {
+                append("Upload ${selectedPending.size} video(s) (${Formatting.formatBytes(selectedPendingBytes)})")
+                val channel = state.activeRoot?.targetChannelLabel ?: state.defaultChannelTitle
+                if (!channel.isNullOrBlank()) append(" to $channel")
+                append(". The original files stay in their source location.")
+                if (state.deleteSourceAfterUpload && !isSharedInbox) {
+                    append(" The app is set to delete source videos after Telegram confirms each upload.")
+                }
+            },
+            confirmLabel = "Upload ${selectedPending.size} Videos",
+            onConfirm = {
+                showUploadConfirmation = false
+                onStartSelectedUploads()
+            },
+            onDismiss = { showUploadConfirmation = false },
+        )
+    }
     state.dryRunReport?.let { report ->
         AlertDialog(
             onDismissRequest = onDismissDryRun,
@@ -176,12 +216,25 @@ fun LibraryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            SectionCard(title = "Android Source Folder (Read-Only SAF)") {
+            SectionCard(title = if (isSharedInbox) "Shared Videos" else "Android Source Folder (Read-Only SAF)") {
                 Text(
-                    text = state.activeRoot?.let { "Selected: ${it.displayName} (${it.lastFileCount} videos)" }
-                        ?: "Select Downloads/1DMP/Videos or any nested folder via Android Storage Access Framework.",
+                    text = state.activeRoot?.let {
+                        if (isSharedInbox) {
+                            "${it.lastFileCount} shared video(s). A private app copy is kept until upload is confirmed; originals remain in the source app."
+                        } else {
+                            "Selected: ${it.displayName} (${it.lastFileCount} videos)"
+                        }
+                    } ?: "Select a folder on your phone to find videos in it and its subfolders.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                state.sharedImportMessage?.let { message ->
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (message.startsWith("Could not") || message.startsWith("No supported")) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                if (state.isImportingSharedVideos) CircularProgressIndicator()
                 state.activeRoot?.let { root ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -248,7 +301,7 @@ fun LibraryScreen(
                         Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Text(" Choose Folder")
                     }
-                    if (state.activeRoot != null) {
+                    if (state.activeRoot != null && !isSharedInbox) {
                         FilledTonalButton(onClick = onRescan, enabled = !state.isScanning && !state.isDeletingUploaded) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Text(" Rescan")
@@ -276,6 +329,33 @@ fun LibraryScreen(
             }
         }
 
+        if (state.videos.any { it.status == UploadStatus.PENDING }) {
+            item {
+                SectionCard(title = "Upload Selection") {
+                    Text(
+                        "${selectedPending.size} video(s) selected · ${Formatting.formatBytes(selectedPendingBytes)}",
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        "Choose which pending videos to include in the next upload.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = onIncludeAllPending) { Text("Select all") }
+                        TextButton(onClick = onClearPendingSelection) { Text("Clear selection") }
+                    }
+                    Button(
+                        onClick = { showUploadConfirmation = true },
+                        enabled = selectedPending.isNotEmpty() && !state.isScanning && !state.isDeletingUploaded && !state.isImportingSharedVideos,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Upload ${selectedPending.size} Selected")
+                    }
+                }
+            }
+        }
+
         item {
             OutlinedTextField(
                 value = state.searchQuery,
@@ -292,7 +372,11 @@ fun LibraryScreen(
                 EmptyStateCard(
                     icon = Icons.Default.VideoLibrary,
                     title = "No Discovered Videos",
-                    subtitle = "Choose your Android video directory (e.g. Downloads/1DMP/Videos) to recursively index nested folders.",
+                    subtitle = if (isSharedInbox) {
+                        "No shared videos are waiting here. Share a video from Gallery or Files, or choose a folder to scan."
+                    } else {
+                        "Choose a folder on your phone to find videos in it and its subfolders."
+                    },
                     actionLabel = "Select Folder",
                     onAction = onPickFolder,
                 )
@@ -313,6 +397,13 @@ fun LibraryScreen(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 modifier = Modifier.weight(1f).padding(end = 8.dp),
                             )
+                            if (item.status == UploadStatus.PENDING) {
+                                Checkbox(
+                                    checked = !item.isSkipped,
+                                    onCheckedChange = { included -> onSetItemIncluded(item.id, included) },
+                                    enabled = !state.isScanning && !state.isDeletingUploaded,
+                                )
+                            }
                             StatusBadge(item.status)
                         }
                         Text(

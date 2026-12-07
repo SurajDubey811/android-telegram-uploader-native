@@ -1,10 +1,13 @@
 package com.suraj.telethonuploader.domain.usecase
 
 import com.suraj.telethonuploader.data.repository.UploadRepository
+import com.suraj.telethonuploader.data.repository.SharedInboxVideo
+import com.suraj.telethonuploader.data.media.SharedMediaImporter
 import com.suraj.telethonuploader.domain.model.DryRunReport
 import com.suraj.telethonuploader.domain.model.ReconciliationDecision
 import com.suraj.telethonuploader.domain.model.ReconciliationOutcome
 import com.suraj.telethonuploader.domain.model.ScanSummary
+import kotlinx.coroutines.CancellationException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -25,6 +28,42 @@ class ScanFolderUseCase @Inject constructor(
 ) {
     suspend operator fun invoke(treeUriString: String): ScanSummary =
         uploadRepository.scanFolder(treeUriString, takePermission = true)
+}
+
+data class SharedVideoImportSummary(
+    val importedCount: Int,
+    val rejectedCount: Int,
+    val errors: List<String>,
+)
+
+@Singleton
+class ImportSharedVideosUseCase @Inject constructor(
+    private val importer: SharedMediaImporter,
+    private val uploadRepository: UploadRepository,
+) {
+    suspend operator fun invoke(uriStrings: List<String>): SharedVideoImportSummary {
+        val result = importer.import(uriStrings)
+        if (result.imported.isEmpty()) {
+            return SharedVideoImportSummary(0, result.rejectedCount, result.errors)
+        }
+        return try {
+            val count = uploadRepository.registerSharedVideos(result.imported.map { source ->
+                SharedInboxVideo(
+                    importId = source.importId,
+                    fileUri = source.fileUri,
+                    fileName = source.fileName,
+                    mimeType = source.mimeType,
+                    sizeBytes = source.sizeBytes,
+                    lastModifiedMs = source.lastModifiedMs,
+                )
+            })
+            SharedVideoImportSummary(count, result.rejectedCount, result.errors)
+        } catch (error: Throwable) {
+            result.imported.forEach { source -> importer.deleteManagedImport(source.fileUri) }
+            if (error is CancellationException) throw error
+            throw error
+        }
+    }
 }
 
 @Singleton

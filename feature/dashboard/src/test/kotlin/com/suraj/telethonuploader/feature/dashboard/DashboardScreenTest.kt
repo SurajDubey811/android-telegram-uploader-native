@@ -63,6 +63,7 @@ class DashboardScreenTest {
             }
         }
 
+        composeRule.onNodeWithTag("dashboard_list").performScrollToNode(hasText("1 Ambiguous Upload(s)"))
         composeRule.onNodeWithText("1 Ambiguous Upload(s)").assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_list").performScrollToNode(hasText(" Start Upload"))
         composeRule.onNodeWithText(" Start Upload").performClick()

@@ -14,7 +14,9 @@ import com.suraj.telethonuploader.domain.model.TargetChannel
 import com.suraj.telethonuploader.domain.model.UploadItem
 import com.suraj.telethonuploader.domain.model.UploadStatus
 import com.suraj.telethonuploader.domain.usecase.DryRunUseCase
+import com.suraj.telethonuploader.domain.usecase.ImportSharedVideosUseCase
 import com.suraj.telethonuploader.domain.usecase.ScanFolderUseCase
+import com.suraj.telethonuploader.domain.usecase.UploadServiceController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -38,8 +40,11 @@ data class LibraryUiState(
     val dryRunReport: DryRunReport? = null,
     val errorMessage: String? = null,
     val defaultChannelTitle: String? = null,
+    val deleteSourceAfterUpload: Boolean = false,
     val availableChannels: List<TargetChannel> = emptyList(),
     val isLoadingChannels: Boolean = false,
+    val isImportingSharedVideos: Boolean = false,
+    val sharedImportMessage: String? = null,
 )
 
 @HiltViewModel
@@ -49,6 +54,8 @@ class LibraryViewModel @Inject constructor(
     settingsRepository: SettingsRepository,
     private val scanFolderUseCase: ScanFolderUseCase,
     private val dryRunUseCase: DryRunUseCase,
+    private val uploadServiceController: UploadServiceController,
+    private val importSharedVideosUseCase: ImportSharedVideosUseCase,
 ) : ViewModel() {
 
     private val queryFlow = MutableStateFlow("")
@@ -60,8 +67,10 @@ class LibraryViewModel @Inject constructor(
     private val errorFlow = MutableStateFlow<String?>(null)
     private val availableChannelsFlow = MutableStateFlow<List<TargetChannel>>(emptyList())
     private val loadingChannelsFlow = MutableStateFlow(false)
+    private val shareImportState = MutableStateFlow(false to null as String?)
+    private var lastHandledShareRequestId: Long? = null
 
-    val uiState: StateFlow<LibraryUiState> = combine(
+    private val baseUiState: StateFlow<LibraryUiState> = combine(
         uploadRepository.scanRoots,
         uploadRepository.activeRootItems,
         queryFlow,
@@ -95,7 +104,8 @@ class LibraryViewModel @Inject constructor(
         val deletable = items.filter {
             it.status == UploadStatus.UPLOADED &&
                 (it.telegramMessageId ?: 0L) > 0L &&
-                !it.sourceMissing
+                !it.sourceMissing &&
+                !it.treeUri.startsWith("shared://")
         }
         LibraryUiState(
             activeRoot = roots.firstOrNull { it.isActive } ?: roots.firstOrNull(),
@@ -112,8 +122,17 @@ class LibraryViewModel @Inject constructor(
             dryRunReport = extra.third,
             errorMessage = extra.fourth,
             defaultChannelTitle = settingsAndChannels.first.selectedChannelTitle,
+            deleteSourceAfterUpload = settingsAndChannels.first.deleteSourceAfterUpload,
             availableChannels = settingsAndChannels.second,
         )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = LibraryUiState(),
+    )
+
+    val uiState: StateFlow<LibraryUiState> = combine(baseUiState, shareImportState) { base, share ->
+        base.copy(isImportingSharedVideos = share.first, sharedImportMessage = share.second)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -124,6 +143,52 @@ class LibraryViewModel @Inject constructor(
 
     fun onSearchQueryChanged(query: String) {
         queryFlow.value = query
+    }
+
+    fun importSharedVideos(requestId: Long, uriStrings: List<String>) {
+        if (lastHandledShareRequestId == requestId) return
+        lastHandledShareRequestId = requestId
+        viewModelScope.launch {
+            shareImportState.value = true to "Importing shared videos into a private app folder…"
+            runCatching { importSharedVideosUseCase(uriStrings) }
+                .onSuccess { result ->
+                    val message = when {
+                        result.importedCount > 0 && result.rejectedCount > 0 ->
+                            "${result.importedCount} video(s) added. ${result.rejectedCount} item(s) skipped. ${result.errors.firstOrNull().orEmpty()}".trim()
+                        result.importedCount > 0 ->
+                            "${result.importedCount} video(s) added to the queue. The originals remain in their source app."
+                        else -> result.errors.firstOrNull() ?: "No supported videos were shared."
+                    }
+                    shareImportState.value = false to message
+                }
+                .onFailure { error ->
+                    shareImportState.value = false to (error.message ?: "Could not import the shared videos.")
+                }
+        }
+    }
+
+    fun setItemIncluded(itemId: Long, included: Boolean) {
+        viewModelScope.launch {
+            uploadRepository.setItemSkipped(itemId, skipped = !included)
+        }
+    }
+
+    fun includeAllPending() {
+        viewModelScope.launch {
+            uiState.value.videos.filter { it.status == UploadStatus.PENDING && it.isSkipped }
+                .forEach { uploadRepository.setItemSkipped(it.id, skipped = false) }
+        }
+    }
+
+    fun clearPendingSelection() {
+        viewModelScope.launch {
+            uiState.value.videos.filter { it.status == UploadStatus.PENDING && !it.isSkipped }
+                .forEach { uploadRepository.setItemSkipped(it.id, skipped = true) }
+        }
+    }
+
+    fun startSelectedUploads() {
+        uploadServiceController.startUpload(includeFailed = false)
     }
 
     fun scanSelectedTree(uri: Uri) {

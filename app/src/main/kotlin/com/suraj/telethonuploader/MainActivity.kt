@@ -1,6 +1,8 @@
 package com.suraj.telethonuploader
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -33,12 +35,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -59,6 +63,8 @@ import com.suraj.telethonuploader.feature.settings.SettingsRoute
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.launch
 import javax.inject.Inject
+import java.util.concurrent.atomic.AtomicLong
+import com.suraj.telethonuploader.feature.library.SharedMediaImportRequest
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -68,8 +74,12 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var uploadRepository: UploadRepository
 
+    private val sharedMediaRequest = MutableStateFlow<SharedMediaImportRequest?>(null)
+    private val nextShareRequestId = AtomicLong(0L)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        acceptSharedMedia(intent)
         enableEdgeToEdge()
         setContent {
             val settings by settingsRepository.settingsFlow.collectAsStateWithLifecycle(
@@ -78,9 +88,35 @@ class MainActivity : ComponentActivity() {
             val summary by uploadRepository.queueSummary.collectAsStateWithLifecycle(
                 initialValue = QueueSummary()
             )
+            val shareRequest by sharedMediaRequest.collectAsStateWithLifecycle()
             TelethonUploaderTheme(themeMode = settings.themeMode) {
-                UploaderAppShell(ambiguousCount = summary.ambiguousCount)
+                UploaderAppShell(ambiguousCount = summary.ambiguousCount, shareImportRequest = shareRequest)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptSharedMedia(intent)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acceptSharedMedia(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND && incoming?.action != Intent.ACTION_SEND_MULTIPLE) return
+        val streams = when (incoming.action) {
+            Intent.ACTION_SEND_MULTIPLE -> incoming.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+            Intent.ACTION_SEND -> listOfNotNull(incoming.getParcelableExtra(Intent.EXTRA_STREAM) as? Uri)
+            else -> emptyList()
+        }
+        val clipUris = (0 until (incoming.clipData?.itemCount ?: 0))
+            .mapNotNull { index -> incoming.clipData?.getItemAt(index)?.uri }
+        val uris = (streams + clipUris + listOfNotNull(incoming.data)).distinct()
+        if (uris.isNotEmpty()) {
+            sharedMediaRequest.value = SharedMediaImportRequest(
+                requestId = nextShareRequestId.incrementAndGet(),
+                uriStrings = uris.map(Uri::toString),
+            )
         }
     }
 }
@@ -102,13 +138,24 @@ enum class AppDestination(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun UploaderAppShell(ambiguousCount: Int) {
+fun UploaderAppShell(
+    ambiguousCount: Int,
+    shareImportRequest: SharedMediaImportRequest? = null,
+) {
     val navController = rememberNavController()
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: AppDestination.DASHBOARD.route
     val currentDestination = AppDestination.entries.firstOrNull { it.route == currentRoute } ?: AppDestination.DASHBOARD
+
+    LaunchedEffect(shareImportRequest?.requestId) {
+        if (shareImportRequest != null) {
+            navController.navigate(AppDestination.LIBRARY.route) {
+                launchSingleTop = true
+            }
+        }
+    }
 
     fun navigateTo(dest: AppDestination) {
         navController.navigate(dest.route) {
@@ -201,13 +248,15 @@ fun UploaderAppShell(ambiguousCount: Int) {
                         onOpenTelegramSetup = { navigateTo(AppDestination.TELEGRAM) },
                     )
                 }
-                composable(AppDestination.LIBRARY.route) { LibraryRoute() }
+                composable(AppDestination.LIBRARY.route) { LibraryRoute(shareImportRequest = shareImportRequest) }
                 composable(AppDestination.QUEUE.route) { QueueRoute() }
                 composable(AppDestination.HISTORY.route) {
                     HistoryRoute(onOpenRecovery = { navigateTo(AppDestination.RECOVERY) })
                 }
                 composable(AppDestination.RECOVERY.route) { RecoveryRoute() }
-                composable(AppDestination.TELEGRAM.route) { TelegramAuthRoute() }
+                composable(AppDestination.TELEGRAM.route) {
+                    TelegramAuthRoute(onContinueToLibrary = { navigateTo(AppDestination.LIBRARY) })
+                }
                 composable(AppDestination.SETTINGS.route) { SettingsRoute() }
             }
         }

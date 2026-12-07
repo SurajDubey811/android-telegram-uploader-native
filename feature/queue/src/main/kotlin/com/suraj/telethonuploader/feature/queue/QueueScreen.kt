@@ -32,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suraj.telethonuploader.core.common.Formatting
 import com.suraj.telethonuploader.core.ui.EmptyStateCard
 import com.suraj.telethonuploader.core.ui.StatusBadge
+import com.suraj.telethonuploader.core.ui.UploadErrorDetails
 import com.suraj.telethonuploader.domain.model.QueueSortOrder
 import com.suraj.telethonuploader.domain.model.UploadStatus
 
@@ -157,7 +158,7 @@ fun QueueScreen(
                             style = MaterialTheme.typography.labelMedium,
                         )
                         item.lastErrorMessage?.let { err ->
-                            Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                            UploadErrorDetails(item.status, item.lastErrorCode, err)
                         }
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

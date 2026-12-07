@@ -27,6 +27,8 @@ data class DashboardUiState(
     val networkState: NetworkState = NetworkState(),
     val authState: TelegramAuthState = TelegramAuthState.Unconfigured,
     val settings: UploadSettings = UploadSettings(),
+    val activeFolderName: String? = null,
+    val activeFolderFileCount: Int = 0,
     val activeFolderChannelTitle: String? = null,
     val activeFolderChannelId: Long? = null,
     val recentActivity: List<RecentActivityEntry> = emptyList(),
@@ -69,6 +71,8 @@ class DashboardViewModel @Inject constructor(
             val activeRoot = roots.firstOrNull { it.isActive } ?: roots.firstOrNull()
             DashboardRightSlice(
                 settings = settings,
+                activeFolderName = activeRoot?.displayName,
+                activeFolderFileCount = activeRoot?.lastFileCount ?: 0,
                 activeChannelId = activeRoot?.targetChannelId ?: settings.selectedChannelId,
                 activeChannelTitle = activeRoot?.targetChannelLabel ?: settings.selectedChannelTitle,
                 recentActivity = aggregated,
@@ -82,6 +86,8 @@ class DashboardViewModel @Inject constructor(
             networkState = left.third,
             authState = left.fourth,
             settings = right.settings,
+            activeFolderName = right.activeFolderName,
+            activeFolderFileCount = right.activeFolderFileCount,
             activeFolderChannelId = right.activeChannelId,
             activeFolderChannelTitle = right.activeChannelTitle,
             recentActivity = right.recentActivity,
@@ -123,6 +129,8 @@ class DashboardViewModel @Inject constructor(
 
 private data class DashboardRightSlice(
     val settings: UploadSettings,
+    val activeFolderName: String?,
+    val activeFolderFileCount: Int,
     val activeChannelId: Long?,
     val activeChannelTitle: String?,
     val recentActivity: List<RecentActivityEntry>,

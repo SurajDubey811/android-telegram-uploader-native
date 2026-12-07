@@ -30,6 +30,7 @@ class StagingStorageManager @Inject constructor(
     private val contentHasher: ContentHasher,
     private val videoMetadataReader: VideoMetadataReader,
     private val safTreeReader: SafTreeReader,
+    private val sharedMediaImporter: SharedMediaImporter,
     private val dispatchers: AppDispatchers,
     private val logger: RedactingLogger,
 ) : MediaStageGateway {
@@ -190,6 +191,9 @@ class StagingStorageManager @Inject constructor(
     }
 
     override suspend fun deleteSourceDocument(documentUri: String): Boolean = withContext(dispatchers.io) {
+        if (sharedMediaImporter.isManagedImport(documentUri)) {
+            return@withContext sharedMediaImporter.deleteManagedImport(documentUri)
+        }
         when (safTreeReader.deleteDocument(Uri.parse(documentUri))) {
             SafDeleteOutcome.DELETED,
             SafDeleteOutcome.ALREADY_MISSING -> true
@@ -197,6 +201,13 @@ class StagingStorageManager @Inject constructor(
             SafDeleteOutcome.FAILED -> false
         }
     }
+
+    override suspend fun cleanupImportedSourceCopy(documentUri: String): Boolean = withContext(dispatchers.io) {
+        sharedMediaImporter.deleteManagedImport(documentUri)
+    }
+
+    override fun isImportedSourceCopy(documentUri: String): Boolean =
+        sharedMediaImporter.isManagedImport(documentUri)
 
     override suspend fun enforceStagingCapAndSweepOrphans(
         protectedJobIds: Set<Long>,

@@ -37,7 +37,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -119,13 +118,105 @@ fun DashboardScreen(
     val effectiveChannelId = state.activeFolderChannelId ?: state.settings.selectedChannelId
     val effectiveChannelTitle = state.activeFolderChannelTitle ?: state.settings.selectedChannelTitle
     val isReady = state.authState is TelegramAuthState.Ready && effectiveChannelId != null
-    val canStart = !state.progress.isRunning && state.queueSummary.pendingCount > 0 && isReady
+    val onboardingStep = when {
+        !isReady -> 1
+        state.queueSummary.pendingCount > 0 ||
+            state.queueSummary.ambiguousCount > 0 ||
+            state.queueSummary.failedCount > 0 -> 3
+        state.activeFolderName.isNullOrBlank() || state.activeFolderFileCount == 0 -> 2
+        else -> 3
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("dashboard_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (!state.progress.isRunning) {
+            item {
+                val nextStep = when {
+                    !isReady -> NextStep(
+                        title = "Connect Telegram",
+                        description = "Connect your account and choose the channel where videos should be sent.",
+                        actionLabel = "Set Up Telegram",
+                        action = onOpenTelegramSetup,
+                    )
+                    state.queueSummary.pendingCount > 0 -> NextStep(
+                        title = "Ready to upload",
+                        description = "${state.queueSummary.pendingCount} video(s) are ready for ${effectiveChannelTitle ?: "your selected channel"}.",
+                        actionLabel = "Start Upload",
+                        action = { showStartConfirmation = true },
+                    )
+                    state.queueSummary.ambiguousCount > 0 -> NextStep(
+                        title = "Check interrupted uploads",
+                        description = "${state.queueSummary.ambiguousCount} upload(s) need a channel check before they can be retried safely.",
+                        actionLabel = "Review Recovery",
+                        action = onOpenRecovery,
+                    )
+                    state.queueSummary.failedCount > 0 -> NextStep(
+                        title = "Some uploads need another try",
+                        description = "Retry the ${state.queueSummary.failedCount} failed video(s) when you’re ready.",
+                        actionLabel = "Retry Failed",
+                        action = onRetryFailed,
+                    )
+                    !state.activeFolderName.isNullOrBlank() && state.activeFolderFileCount == 0 -> NextStep(
+                        title = "Scan your selected folder",
+                        description = "Open your library to scan ${state.activeFolderName} and review the videos found there.",
+                        actionLabel = "Open Library",
+                        action = onOpenLibrary,
+                    )
+                    else -> NextStep(
+                        title = when {
+                            state.queueSummary.uploadedCount > 0 -> "All caught up"
+                            state.activeFolderName != null -> "Choose videos to begin"
+                            else -> "Choose a folder to begin"
+                        },
+                        description = if (state.queueSummary.uploadedCount > 0) {
+                            "Your queue is clear. Scan a folder to add more videos."
+                        } else if (state.activeFolderName != null) {
+                            "Choose a folder on your phone and review its videos before uploading."
+                        } else {
+                            "Select a folder on your phone. We’ll find its videos and let you review them before uploading."
+                        },
+                        actionLabel = "Choose Folder",
+                        action = onOpenLibrary,
+                    )
+                }
+                SectionCard(title = "Next Step") {
+                    if (state.queueSummary.uploadedCount == 0) {
+                        val stepLabel = when (onboardingStep) {
+                            1 -> "Connect Telegram"
+                            2 -> "Choose a folder"
+                            else -> "Review and upload"
+                        }
+                        Text(
+                            "FIRST UPLOAD  ·  STEP $onboardingStep OF 3  ·  $stepLabel",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        LinearProgressIndicator(
+                            progress = { onboardingStep / 3f },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Text(nextStep.title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        nextStep.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(onClick = nextStep.action, modifier = Modifier.fillMaxWidth()) {
+                        if (nextStep.actionLabel == "Start Upload") {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Text(" Start Upload")
+                        } else {
+                            Text(nextStep.actionLabel)
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             SectionCard(title = "Connection & Readiness") {
                 KeyValueRow("Network", state.networkState.description)
@@ -133,22 +224,20 @@ fun DashboardScreen(
                     "Telegram Account",
                     when (val auth = state.authState) {
                         is TelegramAuthState.Ready -> "${auth.account.displayName} (${if (auth.account.isPremium) "4 GB" else "2 GB"})"
-                        is TelegramAuthState.Unconfigured -> "API Credentials Needed"
-                        else -> auth.javaClass.simpleName
+                        TelegramAuthState.Unconfigured -> "Not connected"
+                        TelegramAuthState.Initializing -> "Connecting…"
+                        TelegramAuthState.WaitPhoneNumber,
+                        is TelegramAuthState.WaitCode,
+                        is TelegramAuthState.WaitPassword -> "Sign-in in progress"
+                        TelegramAuthState.LoggingOut -> "Signing out"
+                        TelegramAuthState.Closed -> "Disconnected"
+                        is TelegramAuthState.Error -> "Needs attention"
                     }
                 )
                 KeyValueRow(
                     "Target Channel",
                     effectiveChannelTitle ?: "Not selected",
                 )
-                if (!isReady) {
-                    FilledTonalButton(
-                        onClick = onOpenTelegramSetup,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Configure Telegram & Channel")
-                    }
-                }
             }
         }
 
@@ -225,17 +314,26 @@ fun DashboardScreen(
         }
 
         item {
-            SectionCard(title = "Active Engine Control") {
+            SectionCard(title = "Current Upload") {
                 if (state.progress.currentFileName != null) {
                     Text(
                         text = state.progress.currentFileName!!,
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
-                        text = state.progress.currentRelativePath.orEmpty(),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Formatting.parentFolderPath(
+                        relativePath = state.progress.currentRelativePath.orEmpty(),
+                        fileName = state.progress.currentFileName.orEmpty(),
+                    )?.let { folderPath ->
+                        Text(
+                            text = "Folder: $folderPath",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     LinearProgressIndicator(
                         progress = { state.progress.currentFraction },
                         modifier = Modifier.fillMaxWidth(),
@@ -281,16 +379,6 @@ fun DashboardScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (!state.progress.isRunning) {
-                        Button(
-                            onClick = { showStartConfirmation = true },
-                            enabled = canStart,
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Text(" Start Upload")
-                        }
-                        OutlinedButton(onClick = onOpenLibrary) {
-                            Text("Select / Scan Folder")
-                        }
                         if (state.queueSummary.failedCount > 0 && isReady) {
                             FilledTonalButton(onClick = onRetryFailed) {
                                 Icon(Icons.Default.Refresh, contentDescription = null)
@@ -354,6 +442,13 @@ fun DashboardScreen(
         }
     }
 }
+
+private data class NextStep(
+    val title: String,
+    val description: String,
+    val actionLabel: String,
+    val action: () -> Unit,
+)
 
 @Composable
 private fun RecentActivityRow(entry: RecentActivityEntry) {
