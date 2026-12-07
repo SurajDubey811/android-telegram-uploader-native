@@ -32,12 +32,28 @@ interface UploadDao {
             COALESCE(SUM(size_bytes), 0) AS totalBytesDiscovered,
             COALESCE(SUM(CASE WHEN status = 'UPLOADED' THEN size_bytes ELSE 0 END), 0) AS totalBytesUploaded
         FROM upload_items
+        WHERE (
+            NOT EXISTS (SELECT 1 FROM scan_roots WHERE is_active = 1)
+            OR tree_uri IN (SELECT tree_uri FROM scan_roots WHERE is_active = 1)
+        )
         """
     )
     fun observeQueueSummary(): Flow<QueueSummaryTuple>
 
     @Query("SELECT * FROM upload_items ORDER BY created_at_ms ASC, relative_path ASC")
     fun observeAllItems(): Flow<List<UploadItemEntity>>
+
+    @Query(
+        """
+        SELECT * FROM upload_items
+        WHERE (
+            NOT EXISTS (SELECT 1 FROM scan_roots WHERE is_active = 1)
+            OR tree_uri IN (SELECT tree_uri FROM scan_roots WHERE is_active = 1)
+        )
+        ORDER BY created_at_ms ASC, relative_path ASC
+        """
+    )
+    fun observeActiveRootItems(): Flow<List<UploadItemEntity>>
 
     @Query("SELECT * FROM upload_items WHERE status IN (:statuses) ORDER BY updated_at_ms DESC, id DESC")
     fun observeByStatuses(statuses: List<UploadStatus>): Flow<List<UploadItemEntity>>
@@ -76,8 +92,65 @@ interface UploadDao {
     )
     suspend fun listQueueCandidates(statuses: List<UploadStatus>): List<UploadItemEntity>
 
+    @Query(
+        """
+        SELECT * FROM upload_items
+        WHERE status IN (:statuses)
+          AND source_missing = 0
+          AND (
+              NOT EXISTS (SELECT 1 FROM scan_roots WHERE is_active = 1)
+              OR tree_uri IN (SELECT tree_uri FROM scan_roots WHERE is_active = 1)
+          )
+        ORDER BY
+            CASE WHEN status = 'AMBIGUOUS' THEN 0 ELSE 1 END,
+            created_at_ms ASC,
+            id ASC
+        """
+    )
+    suspend fun listActiveQueueCandidates(statuses: List<UploadStatus>): List<UploadItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM upload_items
+        WHERE status = :status
+          AND (
+              NOT EXISTS (SELECT 1 FROM scan_roots WHERE is_active = 1)
+              OR tree_uri IN (SELECT tree_uri FROM scan_roots WHERE is_active = 1)
+          )
+        """
+    )
+    suspend fun listActiveByStatus(status: UploadStatus): List<UploadItemEntity>
+
     @Query("SELECT * FROM upload_items WHERE status = 'UPLOADED' AND temp_cleaned = 0 AND staged_file_path IS NOT NULL")
     suspend fun listUploadedWithUncleanedTemp(): List<UploadItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM upload_items
+        WHERE status = 'UPLOADED'
+          AND telegram_message_id IS NOT NULL
+          AND telegram_message_id > 0
+          AND source_missing = 0
+        ORDER BY uploaded_at_ms ASC, id ASC
+        """
+    )
+    suspend fun listUploadedWithSourceOnDevice(): List<UploadItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM upload_items
+        WHERE status = 'UPLOADED'
+          AND telegram_message_id IS NOT NULL
+          AND telegram_message_id > 0
+          AND source_missing = 0
+          AND (
+              NOT EXISTS (SELECT 1 FROM scan_roots WHERE is_active = 1)
+              OR tree_uri IN (SELECT tree_uri FROM scan_roots WHERE is_active = 1)
+          )
+        ORDER BY uploaded_at_ms ASC, id ASC
+        """
+    )
+    suspend fun listActiveUploadedWithSourceOnDevice(): List<UploadItemEntity>
 
     @Query("SELECT * FROM upload_items WHERE status = :status")
     suspend fun listByStatus(status: UploadStatus): List<UploadItemEntity>
@@ -347,7 +420,7 @@ interface UploadDao {
 
     @Transaction
     suspend fun resetFailedForRetry(nowMs: Long): Int {
-        val failedItems = listByStatus(UploadStatus.FAILED)
+        val failedItems = listActiveByStatus(UploadStatus.FAILED)
         for (item in failedItems) {
             UploadStateMachine.assertCanTransition(item.status, UploadStatus.PENDING)
             updateItem(

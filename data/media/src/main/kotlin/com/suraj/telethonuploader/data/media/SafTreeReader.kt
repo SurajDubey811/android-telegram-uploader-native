@@ -12,6 +12,13 @@ import java.util.ArrayDeque
 import javax.inject.Inject
 import javax.inject.Singleton
 
+enum class SafDeleteOutcome {
+    DELETED,
+    ALREADY_MISSING,
+    PERMISSION_DENIED,
+    FAILED,
+}
+
 interface SafTreeReader {
     fun takeReadPermission(treeUri: Uri)
     fun hasPersistedReadPermission(treeUri: Uri): Boolean
@@ -20,6 +27,7 @@ interface SafTreeReader {
         treeUri: Uri,
         supportedExtensions: Set<String> = MediaFilter.DEFAULT_SUPPORTED_EXTENSIONS,
     ): List<DiscoveredSafVideo>
+    fun deleteDocument(documentUri: Uri): SafDeleteOutcome = SafDeleteOutcome.FAILED
 }
 
 @Singleton
@@ -28,13 +36,47 @@ class AndroidSafTreeReader @Inject constructor(
     private val logger: RedactingLogger,
 ) : SafTreeReader {
     override fun takeReadPermission(treeUri: Uri) {
-        runCatching {
-            context.contentResolver.takePersistableUriPermission(
-                treeUri,
-                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            )
-        }.onFailure { err ->
-            logger.warn(TAG, "Unable to persist SAF permission for ${treeUri.authority}", err)
+        val readWriteFlags =
+            android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        val persistedBoth = runCatching {
+            context.contentResolver.takePersistableUriPermission(treeUri, readWriteFlags)
+        }.isSuccess
+        if (!persistedBoth) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            }.onFailure { err ->
+                logger.warn(TAG, "Unable to persist SAF permission for ${treeUri.authority}", err)
+            }
+        }
+    }
+
+    override fun deleteDocument(documentUri: Uri): SafDeleteOutcome {
+        return try {
+            val deleted = DocumentsContract.deleteDocument(context.contentResolver, documentUri)
+            if (deleted) {
+                SafDeleteOutcome.DELETED
+            } else {
+                val doc = runCatching { DocumentFile.fromSingleUri(context, documentUri) }.getOrNull()
+                if (doc != null && !doc.exists()) {
+                    SafDeleteOutcome.ALREADY_MISSING
+                } else {
+                    SafDeleteOutcome.FAILED
+                }
+            }
+        } catch (_: SecurityException) {
+            SafDeleteOutcome.PERMISSION_DENIED
+        } catch (_: java.io.FileNotFoundException) {
+            SafDeleteOutcome.ALREADY_MISSING
+        } catch (_: IllegalArgumentException) {
+            val doc = runCatching { DocumentFile.fromSingleUri(context, documentUri) }.getOrNull()
+            if (doc != null && !doc.exists()) SafDeleteOutcome.ALREADY_MISSING else SafDeleteOutcome.FAILED
+        } catch (t: Throwable) {
+            logger.warn(TAG, "Failed deleting SAF document", t)
+            SafDeleteOutcome.FAILED
         }
     }
 

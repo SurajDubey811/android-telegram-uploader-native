@@ -18,7 +18,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
@@ -32,11 +34,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.suraj.telethonuploader.core.common.Formatting
+import com.suraj.telethonuploader.core.ui.ConfirmationDialog
+import com.suraj.telethonuploader.core.ui.KeyValueRow
 import com.suraj.telethonuploader.core.ui.SectionCard
+import com.suraj.telethonuploader.core.ui.StatMetricTile
 import com.suraj.telethonuploader.domain.model.ThemeMode
 import kotlin.math.roundToInt
 
@@ -54,6 +61,9 @@ fun SettingsRoute(
         onDedupChanged = viewModel::setDedupByHash,
         onMaxRetriesChanged = viewModel::setMaxRetries,
         onPremiumOverrideChanged = viewModel::setPremiumOverride,
+        onDeleteSourceAfterUploadChanged = viewModel::setDeleteSourceAfterUpload,
+        onDeleteUploadedFiles = viewModel::deleteAllUploadedSourceFiles,
+        onRefreshStorage = viewModel::refreshStorageStatus,
         onRunSafeCleanup = viewModel::runSafeCleanup,
         onClearLogs = viewModel::clearLogs,
     )
@@ -70,9 +80,26 @@ fun SettingsScreen(
     onDedupChanged: (Boolean) -> Unit,
     onMaxRetriesChanged: (Int) -> Unit,
     onPremiumOverrideChanged: (Boolean?) -> Unit,
+    onDeleteSourceAfterUploadChanged: (Boolean) -> Unit,
+    onDeleteUploadedFiles: () -> Unit,
+    onRefreshStorage: () -> Unit = {},
     onRunSafeCleanup: () -> Unit,
     onClearLogs: () -> Unit,
 ) {
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
+
+    if (showDeleteConfirmation) {
+        ConfirmationDialog(
+            title = "Delete Uploaded Videos from Phone?",
+            message = "Delete ${state.deletableUploadedCount} already-uploaded video(s) (${Formatting.formatBytes(state.deletableUploadedBytes)}) from phone storage? Only files with confirmed Telegram uploads will be deleted. This cannot be undone.",
+            confirmLabel = "Delete from Phone",
+            onConfirm = {
+                showDeleteConfirmation = false
+                onDeleteUploadedFiles()
+            },
+            onDismiss = { showDeleteConfirmation = false },
+        )
+    }
     val context = LocalContext.current
     var hasNotifPerm by remember {
         mutableStateOf(
@@ -85,7 +112,7 @@ fun SettingsScreen(
     ) { granted -> hasNotifPerm = granted }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("settings_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -128,6 +155,7 @@ fun SettingsScreen(
                 ToggleRow("Require Charging for Recovery Worker", state.settings.requireCharging, onRequireChargingChanged)
                 ToggleRow("Auto-Resume Safe Pending Uploads", state.settings.autoResumeOnNetworkRecovery, onAutoResumeChanged)
                 ToggleRow("Content-Hash Duplicate Prevention", state.settings.deduplicateByContentHash, onDedupChanged)
+                ToggleRow("Delete Phone Video After Confirmed Upload", state.settings.deleteSourceAfterUpload, onDeleteSourceAfterUploadChanged)
 
                 Text(
                     "Max Transient Retries: ${state.settings.maxRetries}",
@@ -162,8 +190,77 @@ fun SettingsScreen(
         }
 
         item {
-            SectionCard(title = "Temporary Staging & Logs") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val storage = state.storageStatus
+            val lowStorage = storage.totalDeviceBytes > 0L &&
+                storage.availableDeviceBytes < state.settings.maxStagingCapBytes
+            SectionCard(title = "Phone Storage Status") {
+                if (storage.totalDeviceBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { storage.usedFraction },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = if (lowStorage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                    KeyValueRow(
+                        "Device Storage",
+                        "${Formatting.formatBytes(storage.usedDeviceBytes)} used / ${Formatting.formatBytes(storage.totalDeviceBytes)} total",
+                    )
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = 3,
+                ) {
+                    StatMetricTile(
+                        label = "Free Space",
+                        value = if (storage.totalDeviceBytes > 0L) Formatting.formatBytes(storage.availableDeviceBytes) else "—",
+                        modifier = Modifier.weight(1f),
+                        accentColor = if (lowStorage) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondary,
+                    )
+                    StatMetricTile(
+                        label = "Staging Cache",
+                        value = Formatting.formatBytes(storage.stagingUsedBytes),
+                        modifier = Modifier.weight(1f),
+                    )
+                    StatMetricTile(
+                        label = "Reclaimable",
+                        value = Formatting.formatBytes(storage.reclaimableUploadedBytes),
+                        modifier = Modifier.weight(1f),
+                        accentColor = if (storage.reclaimableUploadedCount > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                KeyValueRow(
+                    "Staging Limit",
+                    "${Formatting.formatBytes(storage.stagingUsedBytes)} / ${Formatting.formatBytes(state.settings.maxStagingCapBytes)}",
+                )
+                if (storage.tdlibCacheBytes > 0L) {
+                    KeyValueRow("TDLib Cache", Formatting.formatBytes(storage.tdlibCacheBytes))
+                }
+                if (lowStorage) {
+                    Text(
+                        text = "Low phone space: free space is below your ${Formatting.formatBytes(state.settings.maxStagingCapBytes)} staging cap.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (state.deletableUploadedCount > 0) {
+                    FilledTonalButton(
+                        onClick = { showDeleteConfirmation = true },
+                        enabled = !state.isDeletingUploaded,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "Free ${Formatting.formatBytes(state.deletableUploadedBytes)} (${state.deletableUploadedCount} Uploaded Files)"
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(onClick = onRefreshStorage, enabled = !state.isDeletingUploaded) {
+                        Text("Refresh")
+                    }
                     Button(onClick = onRunSafeCleanup) {
                         Text("Run Safe Temp Cleanup")
                     }

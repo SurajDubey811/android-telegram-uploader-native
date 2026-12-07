@@ -12,9 +12,12 @@ import com.suraj.telethonuploader.core.database.toDomain
 import com.suraj.telethonuploader.core.network.ConnectivityObserver
 import com.suraj.telethonuploader.core.network.NetworkState
 import com.suraj.telethonuploader.core.storage.CredentialStore
+import com.suraj.telethonuploader.core.storage.DeviceStorageReader
+import com.suraj.telethonuploader.core.storage.DeviceStorageStats
 import com.suraj.telethonuploader.core.storage.FileDiagnosticLogSink
 import com.suraj.telethonuploader.core.storage.SettingsStorage
 import com.suraj.telethonuploader.data.media.FingerprintGenerator
+import com.suraj.telethonuploader.data.media.SafDeleteOutcome
 import com.suraj.telethonuploader.data.media.SafTreeReader
 import com.suraj.telethonuploader.domain.model.ChannelPermissionStatus
 import com.suraj.telethonuploader.domain.model.DryRunDisposition
@@ -25,6 +28,7 @@ import com.suraj.telethonuploader.domain.model.ReconciliationDecision
 import com.suraj.telethonuploader.domain.model.ReconciliationOutcome
 import com.suraj.telethonuploader.domain.model.ScanRoot
 import com.suraj.telethonuploader.domain.model.ScanSummary
+import com.suraj.telethonuploader.domain.model.SourceDeleteSummary
 import com.suraj.telethonuploader.domain.model.TargetChannel
 import com.suraj.telethonuploader.domain.model.TelegramAccount
 import com.suraj.telethonuploader.domain.model.TelegramAuthState
@@ -71,7 +75,7 @@ class UploadStoreGatewayImpl @Inject constructor(
         } else {
             listOf(UploadStatus.PENDING)
         }
-        return dao.listQueueCandidates(statuses).map { it.toDomain() }
+        return dao.listActiveQueueCandidates(statuses).map { it.toDomain() }
     }
 
     override suspend fun findUploadedByContentHash(contentHash: String): UploadItem? =
@@ -150,6 +154,10 @@ class UploadStoreGatewayImpl @Inject constructor(
         dao.markTempCleaned(id, clock.nowMs())
     }
 
+    override suspend fun markSourceMissing(id: Long) {
+        dao.setSourceMissing(id, true, clock.nowMs())
+    }
+
     override suspend fun markAmbiguous(
         id: Long,
         errorCode: String,
@@ -222,12 +230,14 @@ class UploadRepository @Inject constructor(
     private val reconcileEngine: ReconcileAmbiguousEngine,
     private val connectivityObserver: ConnectivityObserver,
     private val settingsStorage: SettingsStorage,
+    private val deviceStorageReader: DeviceStorageReader,
     private val dispatchers: AppDispatchers,
     private val clock: Clock,
     private val logger: RedactingLogger,
 ) {
     val queueSummary: Flow<QueueSummary> = dao.observeQueueSummary().map { it.toDomain() }
     val allItems: Flow<List<UploadItem>> = dao.observeAllItems().map { list -> list.map { it.toDomain() } }
+    val activeRootItems: Flow<List<UploadItem>> = dao.observeActiveRootItems().map { list -> list.map { it.toDomain() } }
     val ambiguousItems: Flow<List<UploadItem>> = dao.observeByStatuses(listOf(UploadStatus.AMBIGUOUS)).map { list -> list.map { it.toDomain() } }
     val failedItems: Flow<List<UploadItem>> = dao.observeByStatuses(listOf(UploadStatus.FAILED)).map { list -> list.map { it.toDomain() } }
     val recentEvents: Flow<List<UploadActivityEvent>> = dao.observeRecentEvents(60).map { list -> list.map { it.toDomain() } }
@@ -323,7 +333,7 @@ class UploadRepository @Inject constructor(
         val account = telegram.getCurrentAccount()
         val isPremium = settings.forcePremiumOverride ?: (account?.isPremium == true)
         val maxBytes = TelegramLimits.maxUploadBytes(isPremium)
-        val items = dao.observeAllItems().first()
+        val items = dao.observeActiveRootItems().first()
         val entries = items.map { entity ->
             val item = entity.toDomain()
             val (disposition, reason) = when {
@@ -428,6 +438,62 @@ class UploadRepository @Inject constructor(
         }
         logger.info("UploadRepository", "Safe staging cleanup pass finished")
     }
+
+    suspend fun getDeviceStorageStats(): DeviceStorageStats = withContext(dispatchers.io) {
+        deviceStorageReader.readStats()
+    }
+
+    suspend fun deleteUploadedSourceFiles(activeFolderOnly: Boolean): SourceDeleteSummary =
+        withContext(dispatchers.io) {
+            val candidates = if (activeFolderOnly) {
+                dao.listActiveUploadedWithSourceOnDevice()
+            } else {
+                dao.listUploadedWithSourceOnDevice()
+            }
+            var deletedCount = 0
+            var freedBytes = 0L
+            var alreadyMissingCount = 0
+            var permissionDeniedCount = 0
+            var failedCount = 0
+
+            for (item in candidates) {
+                if (item.status != UploadStatus.UPLOADED || (item.telegramMessageId ?: 0L) <= 0L) {
+                    continue
+                }
+                when (safTreeReader.deleteDocument(Uri.parse(item.documentUri))) {
+                    SafDeleteOutcome.DELETED -> {
+                        dao.setSourceMissing(item.id, true, clock.nowMs())
+                        deletedCount++
+                        freedBytes += item.sizeBytes
+                    }
+                    SafDeleteOutcome.ALREADY_MISSING -> {
+                        dao.setSourceMissing(item.id, true, clock.nowMs())
+                        alreadyMissingCount++
+                    }
+                    SafDeleteOutcome.PERMISSION_DENIED -> {
+                        permissionDeniedCount++
+                    }
+                    SafDeleteOutcome.FAILED -> {
+                        failedCount++
+                    }
+                }
+            }
+
+            if (deletedCount > 0 || alreadyMissingCount > 0 || permissionDeniedCount > 0 || failedCount > 0) {
+                storeGateway.recordActivity(
+                    null,
+                    "SOURCE_CLEANUP",
+                    "Phone cleanup: $deletedCount deleted, $alreadyMissingCount already missing, $permissionDeniedCount permission denied, $failedCount failed",
+                )
+            }
+            SourceDeleteSummary(
+                deletedCount = deletedCount,
+                freedBytes = freedBytes,
+                alreadyMissingCount = alreadyMissingCount,
+                permissionDeniedCount = permissionDeniedCount,
+                failedCount = failedCount,
+            )
+        }
 }
 
 @Singleton

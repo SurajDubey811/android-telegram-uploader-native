@@ -13,14 +13,18 @@ import com.suraj.telethonuploader.domain.model.UploadProgressSnapshot
 import com.suraj.telethonuploader.domain.model.UploadSettings
 import com.suraj.telethonuploader.domain.model.UploadStatus
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -53,11 +57,18 @@ class SequentialUploadEngine @Inject constructor(
     private val logger: RedactingLogger,
 ) {
     private val runMutex = Mutex()
+    private val progressLock = Any()
     private val pauseAfterCurrentRequested = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
 
     @Volatile
     private var activeExecutionJob: Job? = null
+
+    @Volatile
+    private var preStageJob: Job? = null
+
+    private var foregroundItemId: Long? = null
+    private var latestBackgroundStaging: StagingSnapshot? = null
 
     private val _progress = MutableStateFlow(UploadProgressSnapshot())
     val progress: StateFlow<UploadProgressSnapshot> = _progress.asStateFlow()
@@ -67,25 +78,39 @@ class SequentialUploadEngine @Inject constructor(
 
     fun requestPauseAfterCurrent() {
         pauseAfterCurrentRequested.set(true)
-        val current = _progress.value
-        if (current.isRunning) {
-            _progress.value = current.copy(
-                phase = EnginePhase.PAUSING_AFTER_CURRENT,
-                statusMessage = "Finishing current upload before pausing...",
-            )
+        preStageJob?.cancel(CancellationException("User requested pause after current"))
+        synchronized(progressLock) {
+            latestBackgroundStaging = null
+            val current = _progress.value
+            if (current.isRunning) {
+                _progress.value = current.copy(
+                    phase = EnginePhase.PAUSING_AFTER_CURRENT,
+                    statusMessage = "Finishing current upload before pausing...",
+                    nextStagingFileName = null,
+                    nextStagingBytes = 0L,
+                    nextStagingTotalBytes = 0L,
+                )
+            }
         }
     }
 
     fun requestStopNow() {
         stopRequested.set(true)
-        val current = _progress.value
-        if (current.isRunning) {
-            _progress.value = current.copy(
-                phase = EnginePhase.STOPPING,
-                statusMessage = "Stopping upload safely...",
-            )
-        }
+        preStageJob?.cancel(CancellationException("User requested stop"))
         activeExecutionJob?.cancel(CancellationException("User requested stop"))
+        synchronized(progressLock) {
+            latestBackgroundStaging = null
+            val current = _progress.value
+            if (current.isRunning) {
+                _progress.value = current.copy(
+                    phase = EnginePhase.STOPPING,
+                    statusMessage = "Stopping upload safely...",
+                    nextStagingFileName = null,
+                    nextStagingBytes = 0L,
+                    nextStagingTotalBytes = 0L,
+                )
+            }
+        }
     }
 
     suspend fun run(
@@ -190,69 +215,251 @@ class SequentialUploadEngine @Inject constructor(
                 return EngineRunSummary(totalConsidered = 0)
             }
 
-            _progress.value = _progress.value.copy(
-                totalInRun = candidates.size,
-                processedInRun = 0,
-                statusMessage = "Processing ${candidates.size} queued video(s)...",
+            synchronized(progressLock) {
+                foregroundItemId = null
+                latestBackgroundStaging = null
+                _progress.value = _progress.value.copy(
+                    totalInRun = candidates.size,
+                    processedInRun = 0,
+                    statusMessage = "Processing ${candidates.size} queued video(s)...",
+                )
+            }
+
+            val retryPolicy = BackoffRetryPolicy(
+                maxRetries = settings.maxRetries,
+                baseDelayMs = settings.baseRetryDelayMs,
+                maxDelayMs = settings.maxRetryDelayMs,
+                maxFloodWaitSeconds = settings.floodWaitMaxSeconds,
             )
 
-            for ((index, candidate) in candidates.withIndex()) {
-                if (stopRequested.get()) {
-                    stoppedByUser = true
-                    break
-                }
-                if (pauseAfterCurrentRequested.get()) {
-                    pausedByUser = true
-                    break
-                }
-                if (!canTransferNow()) {
-                    pausedByUser = true
-                    _progress.value = _progress.value.copy(
-                        statusMessage = "Network constraint unmet; stopping safely."
-                    )
-                    break
-                }
+            // 1-item lookahead pipeline:
+            // Producer stages item N+1 on disk while consumer uploads item N over the network.
+            // RENDEZVOUS capacity ensures at most 1 staged lookahead item sits ahead of the uploader.
+            val stageChannel = Channel<PipelineItem>(capacity = Channel.RENDEZVOUS)
+            val reservationMutex = Mutex()
+            val diskReservations = MutableStateFlow<Map<Long, Long>>(emptyMap())
 
-                // Re-read authoritative row from Room DB
-                val item = store.getById(candidate.id) ?: continue
-                if (item.status == UploadStatus.UPLOADED) continue
-                if (item.status == UploadStatus.AMBIGUOUS) {
-                    // Safety rule: never blindly process AMBIGUOUS items inside normal upload loop
-                    ambiguous++
-                    continue
+            suspend fun reserveDisk(itemId: Long, sizeBytes: Long) {
+                diskReservations.first { reserved ->
+                    val used = reserved.values.sum()
+                    used == 0L || used + sizeBytes <= settings.maxStagingCapBytes
                 }
+                reservationMutex.withLock {
+                    diskReservations.value = diskReservations.value + (itemId to sizeBytes)
+                }
+            }
 
-                val itemJob = Job(kotlin.coroutines.coroutineContext[Job])
-                activeExecutionJob = itemJob
-                val outcome = try {
-                    withContext(itemJob) {
-                        processSingleItem(
-                            item = item,
-                            index = index,
-                            total = candidates.size,
-                            channelId = channelId,
-                            channelLabel = settings.selectedChannelTitle,
-                            maxAllowedBytes = maxAllowedBytes,
-                            settings = settings,
-                        )
+            suspend fun releaseDisk(itemId: Long) {
+                reservationMutex.withLock {
+                    diskReservations.value = diskReservations.value - itemId
+                }
+            }
+
+            coroutineScope {
+                val stagerJob = launch {
+                    try {
+                        for ((index, candidate) in candidates.withIndex()) {
+                            if (stopRequested.get() || pauseAfterCurrentRequested.get() || !canTransferNow()) {
+                                break
+                            }
+
+                            val item = store.getById(candidate.id) ?: continue
+                            if (item.status == UploadStatus.UPLOADED) continue
+                            if (item.status == UploadStatus.AMBIGUOUS) {
+                                stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.AMBIGUOUS))
+                                continue
+                            }
+
+                            // Pre-flight size enforcement BEFORE reserving disk or touching staging
+                            if (item.sizeBytes <= 0L || item.sizeBytes > maxAllowedBytes) {
+                                val reason = if (item.sizeBytes <= 0L) {
+                                    "Invalid video size (${item.sizeBytes} bytes)"
+                                } else {
+                                    "File exceeds Telegram limit (${item.sizeBytes} bytes > $maxAllowedBytes bytes)"
+                                }
+                                store.markFailed(item.id, "PERMANENT_FILE_TOO_LARGE", reason, incrementRetry = false)
+                                store.recordActivity(item.id, "FAILED", "${item.fileName}: $reason")
+                                stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.FAILED))
+                                continue
+                            }
+
+                            reserveDisk(item.id, item.sizeBytes)
+
+                            val stageResult = try {
+                                stageCandidateItem(
+                                    item = item,
+                                    index = index,
+                                    total = candidates.size,
+                                    retryPolicy = retryPolicy,
+                                )
+                            } catch (cancel: CancellationException) {
+                                withContext(NonCancellable) {
+                                    releaseDisk(item.id)
+                                }
+                                throw cancel
+                            }
+
+                            when (stageResult) {
+                                is StageAttemptOutcome.Staged -> {
+                                    try {
+                                        stageChannel.send(
+                                            PipelineItem.Ready(
+                                                item = item,
+                                                index = index,
+                                                staged = stageResult.staged,
+                                            )
+                                        )
+                                    } catch (cancel: CancellationException) {
+                                        withContext(NonCancellable) {
+                                            rollbackStagedItem(
+                                                itemId = item.id,
+                                                stagedFilePath = stageResult.staged.stagedFilePath,
+                                                reason = "Staging cancelled before upload started",
+                                            )
+                                            releaseDisk(item.id)
+                                        }
+                                        throw cancel
+                                    }
+                                }
+                                StageAttemptOutcome.Failed -> {
+                                    withContext(NonCancellable) {
+                                        releaseDisk(item.id)
+                                    }
+                                    stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.FAILED))
+                                }
+                                StageAttemptOutcome.Stopped -> {
+                                    withContext(NonCancellable) {
+                                        releaseDisk(item.id)
+                                    }
+                                    break
+                                }
+                            }
+                        }
+                    } finally {
+                        clearBackgroundStagingProgress()
+                        stageChannel.close()
                     }
-                } catch (cancel: CancellationException) {
-                    if (stopRequested.get()) ItemOutcome.STOPPED else throw cancel
+                }
+                preStageJob = stagerJob
+
+                try {
+                    for (pipelineItem in stageChannel) {
+                        if (stopRequested.get()) {
+                            if (pipelineItem is PipelineItem.Ready) {
+                                withContext(NonCancellable) {
+                                    rollbackStagedItem(pipelineItem.item.id, pipelineItem.staged.stagedFilePath, "Stopped before upload")
+                                    releaseDisk(pipelineItem.item.id)
+                                }
+                            }
+                            stoppedByUser = true
+                            break
+                        }
+                        if (pauseAfterCurrentRequested.get()) {
+                            if (pipelineItem is PipelineItem.Ready) {
+                                withContext(NonCancellable) {
+                                    rollbackStagedItem(pipelineItem.item.id, pipelineItem.staged.stagedFilePath, "Paused before upload")
+                                    releaseDisk(pipelineItem.item.id)
+                                }
+                            }
+                            pausedByUser = true
+                            break
+                        }
+                        if (!canTransferNow()) {
+                            if (pipelineItem is PipelineItem.Ready) {
+                                withContext(NonCancellable) {
+                                    rollbackStagedItem(pipelineItem.item.id, pipelineItem.staged.stagedFilePath, "Network constraint unmet before upload")
+                                    releaseDisk(pipelineItem.item.id)
+                                }
+                            }
+                            pausedByUser = true
+                            synchronized(progressLock) {
+                                _progress.value = _progress.value.copy(
+                                    statusMessage = "Network constraint unmet; stopping safely."
+                                )
+                            }
+                            break
+                        }
+
+                        val outcome = when (pipelineItem) {
+                            is PipelineItem.Outcome -> pipelineItem.outcome
+                            is PipelineItem.Ready -> {
+                                val itemJob = Job(kotlin.coroutines.coroutineContext[Job])
+                                activeExecutionJob = itemJob
+                                setForegroundItem(pipelineItem.item.id)
+                                try {
+                                    withContext(itemJob) {
+                                        processPreparedItem(
+                                            item = pipelineItem.item,
+                                            verifiedStage = pipelineItem.staged,
+                                            index = pipelineItem.index,
+                                            total = candidates.size,
+                                            channelId = channelId,
+                                            channelLabel = settings.selectedChannelTitle,
+                                            retryPolicy = retryPolicy,
+                                            settings = settings,
+                                        )
+                                    }
+                                } catch (cancel: CancellationException) {
+                                    if (stopRequested.get()) ItemOutcome.STOPPED else throw cancel
+                                } finally {
+                                    activeExecutionJob = null
+                                    itemJob.cancel()
+                                    withContext(NonCancellable) {
+                                        clearForegroundItem(pipelineItem.item.id, total = candidates.size, maxRetries = retryPolicy.maxRetries)
+                                        releaseDisk(pipelineItem.item.id)
+                                    }
+                                }
+                            }
+                        }
+
+                        when (outcome) {
+                            ItemOutcome.UPLOADED -> uploaded++
+                            ItemOutcome.DEDUP_MATCHED -> dedupSkipped++
+                            ItemOutcome.FAILED -> failed++
+                            ItemOutcome.AMBIGUOUS -> ambiguous++
+                            ItemOutcome.STOPPED -> {
+                                stoppedByUser = true
+                                stagerJob.cancel(CancellationException("Upload stopped"))
+                                break
+                            }
+                        }
+
+                        if (stopRequested.get()) {
+                            stoppedByUser = true
+                            stagerJob.cancel(CancellationException("User requested stop"))
+                            break
+                        }
+                        if (pauseAfterCurrentRequested.get()) {
+                            pausedByUser = true
+                            stagerJob.cancel(CancellationException("User requested pause after current"))
+                            break
+                        }
+                        if (!canTransferNow()) {
+                            pausedByUser = true
+                            stagerJob.cancel(CancellationException("Network constraint unmet"))
+                            synchronized(progressLock) {
+                                _progress.value = _progress.value.copy(
+                                    statusMessage = "Network constraint unmet; stopping safely."
+                                )
+                            }
+                            break
+                        }
+                    }
                 } finally {
-                    activeExecutionJob = null
-                    itemJob.cancel()
-                }
-
-                when (outcome) {
-                    ItemOutcome.UPLOADED -> uploaded++
-                    ItemOutcome.DEDUP_MATCHED -> dedupSkipped++
-                    ItemOutcome.FAILED -> failed++
-                    ItemOutcome.AMBIGUOUS -> ambiguous++
-                    ItemOutcome.STOPPED -> {
-                        stoppedByUser = true
-                        break
+                    if (stagerJob.isActive) {
+                        stagerJob.cancel(CancellationException("Upload loop finished"))
                     }
+                    withContext(NonCancellable) {
+                        stagerJob.join()
+                    }
+                    preStageJob = null
                 }
+            }
+
+            if (stopRequested.get()) {
+                stoppedByUser = true
+            } else if (pauseAfterCurrentRequested.get()) {
+                pausedByUser = true
             }
 
             val finalPhase = when {
@@ -284,6 +491,11 @@ class SequentialUploadEngine @Inject constructor(
             )
         } finally {
             activeExecutionJob = null
+            preStageJob = null
+            synchronized(progressLock) {
+                foregroundItemId = null
+                latestBackgroundStaging = null
+            }
             runMutex.unlock()
         }
     }
@@ -296,98 +508,226 @@ class SequentialUploadEngine @Inject constructor(
         STOPPED,
     }
 
-    private suspend fun processSingleItem(
+    private sealed interface PipelineItem {
+        data class Ready(
+            val item: UploadItem,
+            val index: Int,
+            val staged: StagedMediaResult,
+        ) : PipelineItem
+
+        data class Outcome(
+            val index: Int,
+            val outcome: ItemOutcome,
+        ) : PipelineItem
+    }
+
+    private sealed interface StageAttemptOutcome {
+        data class Staged(val staged: StagedMediaResult) : StageAttemptOutcome
+        data object Failed : StageAttemptOutcome
+        data object Stopped : StageAttemptOutcome
+    }
+
+    private data class StagingSnapshot(
+        val itemId: Long,
+        val fileName: String,
+        val relativePath: String,
+        val index: Int,
+        val copiedBytes: Long,
+        val totalBytes: Long,
+        val speedBytesPerSec: Double,
+        val etaSeconds: Long?,
+        val retryAttempt: Int,
+    )
+
+    private fun setForegroundItem(itemId: Long) {
+        synchronized(progressLock) {
+            foregroundItemId = itemId
+            if (latestBackgroundStaging?.itemId == itemId) {
+                latestBackgroundStaging = null
+                _progress.value = _progress.value.copy(
+                    nextStagingFileName = null,
+                    nextStagingBytes = 0L,
+                    nextStagingTotalBytes = 0L,
+                )
+            }
+        }
+    }
+
+    private fun clearForegroundItem(itemId: Long, total: Int, maxRetries: Int) {
+        synchronized(progressLock) {
+            if (foregroundItemId != itemId) return
+            foregroundItemId = null
+            val bg = latestBackgroundStaging
+            if (bg != null) {
+                _progress.value = UploadProgressSnapshot(
+                    isRunning = true,
+                    phase = if (pauseAfterCurrentRequested.get()) EnginePhase.PAUSING_AFTER_CURRENT else EnginePhase.STAGING,
+                    currentItemId = bg.itemId,
+                    currentFileName = bg.fileName,
+                    currentRelativePath = bg.relativePath,
+                    currentBytesTransferred = bg.copiedBytes,
+                    currentTotalBytes = bg.totalBytes,
+                    currentSpeedBytesPerSec = bg.speedBytesPerSec,
+                    etaSeconds = bg.etaSeconds,
+                    retryAttempt = bg.retryAttempt,
+                    maxRetries = maxRetries,
+                    processedInRun = bg.index,
+                    totalInRun = total,
+                    statusMessage = "Staging ${bg.fileName} (${bg.index + 1}/$total)",
+                )
+            }
+        }
+    }
+
+    private fun clearBackgroundStagingProgress() {
+        synchronized(progressLock) {
+            latestBackgroundStaging = null
+            if (foregroundItemId != null) {
+                _progress.value = _progress.value.copy(
+                    nextStagingFileName = null,
+                    nextStagingBytes = 0L,
+                    nextStagingTotalBytes = 0L,
+                )
+            }
+        }
+    }
+
+    private fun updateStagingProgress(snapshot: StagingSnapshot, total: Int, maxRetries: Int) {
+        synchronized(progressLock) {
+            latestBackgroundStaging = snapshot
+            if (foregroundItemId == null) {
+                _progress.value = UploadProgressSnapshot(
+                    isRunning = true,
+                    phase = EnginePhase.STAGING,
+                    currentItemId = snapshot.itemId,
+                    currentFileName = snapshot.fileName,
+                    currentRelativePath = snapshot.relativePath,
+                    currentBytesTransferred = snapshot.copiedBytes,
+                    currentTotalBytes = snapshot.totalBytes,
+                    currentSpeedBytesPerSec = snapshot.speedBytesPerSec,
+                    etaSeconds = snapshot.etaSeconds,
+                    retryAttempt = snapshot.retryAttempt,
+                    maxRetries = maxRetries,
+                    processedInRun = snapshot.index,
+                    totalInRun = total,
+                    statusMessage = "Staging ${snapshot.fileName} (${snapshot.index + 1}/$total)",
+                )
+            } else {
+                _progress.value = _progress.value.copy(
+                    nextStagingFileName = snapshot.fileName,
+                    nextStagingBytes = snapshot.copiedBytes,
+                    nextStagingTotalBytes = snapshot.totalBytes,
+                )
+            }
+        }
+    }
+
+    private suspend fun rollbackStagedItem(itemId: Long, stagedFilePath: String?, reason: String) {
+        runCatching {
+            mediaStage.deleteStagedFileAndJobDir(stagedFilePath, itemId)
+            store.transitionDownloadingBackToPending(itemId, reason)
+        }
+    }
+
+    private suspend fun stageCandidateItem(
         item: UploadItem,
         index: Int,
         total: Int,
-        channelId: Long,
-        channelLabel: String?,
-        maxAllowedBytes: Long,
-        settings: UploadSettings,
-    ): ItemOutcome {
-        // Pre-flight size enforcement BEFORE touching disk staging
-        if (item.sizeBytes <= 0L || item.sizeBytes > maxAllowedBytes) {
-            val reason = if (item.sizeBytes <= 0L) {
-                "Invalid video size (${item.sizeBytes} bytes)"
-            } else {
-                "File exceeds Telegram limit (${item.sizeBytes} bytes > $maxAllowedBytes bytes)"
-            }
-            store.markFailed(item.id, "PERMANENT_FILE_TOO_LARGE", reason, incrementRetry = false)
-            store.recordActivity(item.id, "FAILED", "${item.fileName}: $reason")
-            return ItemOutcome.FAILED
-        }
-
-        val retryPolicy = BackoffRetryPolicy(
-            maxRetries = settings.maxRetries,
-            baseDelayMs = settings.baseRetryDelayMs,
-            maxDelayMs = settings.maxRetryDelayMs,
-            maxFloodWaitSeconds = settings.floodWaitMaxSeconds,
-        )
-
-        // Stage file into app-private isolated job directory
-        var staged: StagedMediaResult? = null
+        retryPolicy: BackoffRetryPolicy,
+    ): StageAttemptOutcome {
         var stageAttempt = 0
-        while (staged == null) {
+        while (true) {
             try {
                 store.transitionToDownloading(item.id)
                 store.recordActivity(item.id, "STAGE_START", "Staging ${item.fileName}")
                 val startedAtMs = clock.nowMs()
-                _progress.value = UploadProgressSnapshot(
-                    isRunning = true,
-                    phase = EnginePhase.STAGING,
-                    currentItemId = item.id,
-                    currentFileName = item.fileName,
-                    currentRelativePath = item.relativePath,
-                    currentBytesTransferred = 0L,
-                    currentTotalBytes = item.sizeBytes,
-                    retryAttempt = stageAttempt,
+                updateStagingProgress(
+                    snapshot = StagingSnapshot(
+                        itemId = item.id,
+                        fileName = item.fileName,
+                        relativePath = item.relativePath,
+                        index = index,
+                        copiedBytes = 0L,
+                        totalBytes = item.sizeBytes,
+                        speedBytesPerSec = 0.0,
+                        etaSeconds = null,
+                        retryAttempt = stageAttempt,
+                    ),
+                    total = total,
                     maxRetries = retryPolicy.maxRetries,
-                    processedInRun = index,
-                    totalInRun = total,
-                    statusMessage = "Staging ${item.fileName} (${index + 1}/$total)",
                 )
-                staged = mediaStage.stageVideoCopy(item) { copied, expected ->
+                val staged = mediaStage.stageVideoCopy(item) { copied, expected ->
                     val elapsedSec = max(0.25, (clock.nowMs() - startedAtMs) / 1000.0)
                     val speed = copied / elapsedSec
                     val eta = if (speed > 0.0) ((expected - copied) / speed).toLong().coerceAtLeast(0L) else null
-                    _progress.value = _progress.value.copy(
-                        currentBytesTransferred = copied,
-                        currentTotalBytes = expected,
-                        currentSpeedBytesPerSec = speed,
-                        etaSeconds = eta,
+                    updateStagingProgress(
+                        snapshot = StagingSnapshot(
+                            itemId = item.id,
+                            fileName = item.fileName,
+                            relativePath = item.relativePath,
+                            index = index,
+                            copiedBytes = copied,
+                            totalBytes = expected,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta,
+                            retryAttempt = stageAttempt,
+                        ),
+                        total = total,
+                        maxRetries = retryPolicy.maxRetries,
                     )
                 }
                 store.updateStagedMetadata(item.id, staged.stagedFilePath, staged.contentHash)
                 store.recordActivity(item.id, "STAGE_DONE", "Verified staged copy for ${item.fileName}")
+                return StageAttemptOutcome.Staged(staged)
             } catch (cancel: CancellationException) {
                 withContext(NonCancellable) {
-                    runCatching {
-                        mediaStage.deleteStagedFileAndJobDir(null, item.id)
-                        store.transitionDownloadingBackToPending(item.id, "Staging cancelled by user")
+                    rollbackStagedItem(item.id, null, "Staging cancelled by user")
+                    synchronized(progressLock) {
+                        if (latestBackgroundStaging?.itemId == item.id) {
+                            latestBackgroundStaging = null
+                        }
                     }
                 }
-                return ItemOutcome.STOPPED
+                return StageAttemptOutcome.Stopped
             } catch (err: Throwable) {
                 val classified = errorClassifier.classifyStagingError(err)
                 if (classified is ClassifiedError.Permanent || stageAttempt >= retryPolicy.maxRetries) {
                     store.markFailed(item.id, classified.code, classified.message, incrementRetry = true)
                     store.recordActivity(item.id, "FAILED", "${item.fileName}: ${classified.message}")
-                    return ItemOutcome.FAILED
+                    synchronized(progressLock) {
+                        if (latestBackgroundStaging?.itemId == item.id) {
+                            latestBackgroundStaging = null
+                        }
+                    }
+                    return StageAttemptOutcome.Failed
                 }
                 val delayMs = retryPolicy.computeDelayMs(stageAttempt)
                 stageAttempt++
-                _progress.value = _progress.value.copy(
-                    phase = EnginePhase.WAITING_RETRY_OR_FLOOD,
-                    retryAttempt = stageAttempt,
-                    statusMessage = "Staging error on ${item.fileName}; retrying in ${delayMs / 1000L}s",
-                )
+                synchronized(progressLock) {
+                    if (foregroundItemId == null) {
+                        _progress.value = _progress.value.copy(
+                            phase = EnginePhase.WAITING_RETRY_OR_FLOOD,
+                            retryAttempt = stageAttempt,
+                            statusMessage = "Staging error on ${item.fileName}; retrying in ${delayMs / 1000L}s",
+                        )
+                    }
+                }
                 delay(delayMs)
-                // Re-prepare clean state before retrying staging loop
                 runCatching { store.transitionDownloadingBackToPending(item.id, classified.message) }
             }
         }
+    }
 
-        val verifiedStage = staged!!
+    private suspend fun processPreparedItem(
+        item: UploadItem,
+        verifiedStage: StagedMediaResult,
+        index: Int,
+        total: Int,
+        channelId: Long,
+        channelLabel: String?,
+        retryPolicy: BackoffRetryPolicy,
+        settings: UploadSettings,
+    ): ItemOutcome {
 
         // Layer 2 Deduplication: Content hash match against previously UPLOADED item
         if (settings.deduplicateByContentHash) {
@@ -422,7 +762,7 @@ class SequentialUploadEngine @Inject constructor(
             telegram.findMessageByMarker(channelId, item.uploadMarker, TelegramLimits.HISTORY_SCAN_LIMIT)
         } catch (cancel: CancellationException) {
             withContext(NonCancellable) {
-                runCatching { store.transitionDownloadingBackToPending(item.id, "Cancelled during channel pre-check") }
+                rollbackStagedItem(item.id, verifiedStage.stagedFilePath, "Cancelled during channel pre-check")
             }
             return ItemOutcome.STOPPED
         } catch (err: Throwable) {
@@ -467,20 +807,28 @@ class SequentialUploadEngine @Inject constructor(
 
         while (true) {
             val sendStartMs = clock.nowMs()
-            _progress.value = UploadProgressSnapshot(
-                isRunning = true,
-                phase = EnginePhase.UPLOADING,
-                currentItemId = item.id,
-                currentFileName = item.fileName,
-                currentRelativePath = item.relativePath,
-                currentBytesTransferred = 0L,
-                currentTotalBytes = verifiedStage.sizeBytes,
-                retryAttempt = floodWaitsUsed,
-                maxRetries = retryPolicy.maxRetries,
-                processedInRun = index,
-                totalInRun = total,
-                statusMessage = "Uploading ${item.fileName} (${index + 1}/$total)",
-            )
+            synchronized(progressLock) {
+                val existingNextName = _progress.value.nextStagingFileName
+                val existingNextBytes = _progress.value.nextStagingBytes
+                val existingNextTotal = _progress.value.nextStagingTotalBytes
+                _progress.value = UploadProgressSnapshot(
+                    isRunning = true,
+                    phase = if (pauseAfterCurrentRequested.get()) EnginePhase.PAUSING_AFTER_CURRENT else EnginePhase.UPLOADING,
+                    currentItemId = item.id,
+                    currentFileName = item.fileName,
+                    currentRelativePath = item.relativePath,
+                    currentBytesTransferred = 0L,
+                    currentTotalBytes = verifiedStage.sizeBytes,
+                    retryAttempt = floodWaitsUsed,
+                    maxRetries = retryPolicy.maxRetries,
+                    processedInRun = index,
+                    totalInRun = total,
+                    statusMessage = "Uploading ${item.fileName} (${index + 1}/$total)",
+                    nextStagingFileName = existingNextName,
+                    nextStagingBytes = existingNextBytes,
+                    nextStagingTotalBytes = existingNextTotal,
+                )
+            }
 
             try {
                 val sendResult = telegram.sendVideo(
@@ -494,12 +842,14 @@ class SequentialUploadEngine @Inject constructor(
                         val elapsedSec = max(0.25, (clock.nowMs() - sendStartMs) / 1000.0)
                         val speed = uploadedBytes / elapsedSec
                         val eta = if (speed > 0.0) ((totalBytes - uploadedBytes) / speed).toLong().coerceAtLeast(0L) else null
-                        _progress.value = _progress.value.copy(
-                            currentBytesTransferred = uploadedBytes,
-                            currentTotalBytes = totalBytes,
-                            currentSpeedBytesPerSec = speed,
-                            etaSeconds = eta,
-                        )
+                        synchronized(progressLock) {
+                            _progress.value = _progress.value.copy(
+                                currentBytesTransferred = uploadedBytes,
+                                currentTotalBytes = totalBytes,
+                                currentSpeedBytesPerSec = speed,
+                                etaSeconds = eta,
+                            )
+                        }
                     },
                 )
 
@@ -524,6 +874,27 @@ class SequentialUploadEngine @Inject constructor(
                         "Uploaded ${item.fileName} (msg ${sendResult.messageId})",
                     )
                     finalizeCleanupAfterCommit(item.id, verifiedStage.stagedFilePath)
+                    if (settings.deleteSourceAfterUpload) {
+                        val deleted = runCatching { mediaStage.deleteSourceDocument(item.documentUri) }.getOrDefault(false)
+                        if (deleted) {
+                            runCatching { store.markSourceMissing(item.id) }
+                            runCatching {
+                                store.recordActivity(
+                                    item.id,
+                                    "SOURCE_DELETED",
+                                    "Deleted uploaded file ${item.fileName} from phone storage",
+                                )
+                            }
+                        } else {
+                            runCatching {
+                                store.recordActivity(
+                                    item.id,
+                                    "CLEANUP_WARNING",
+                                    "Uploaded ${item.fileName}, but could not delete phone file (re-choose folder to grant write access)",
+                                )
+                            }
+                        }
+                    }
                 }
                 return ItemOutcome.UPLOADED
             } catch (cancel: CancellationException) {
@@ -570,11 +941,13 @@ class SequentialUploadEngine @Inject constructor(
                                 )
                                 return ItemOutcome.STOPPED
                             }
-                            _progress.value = _progress.value.copy(
-                                phase = EnginePhase.WAITING_RETRY_OR_FLOOD,
-                                floodWaitRemainingSeconds = remaining,
-                                statusMessage = "Telegram FloodWait: resuming ${item.fileName} in ${remaining}s",
-                            )
+                            synchronized(progressLock) {
+                                _progress.value = _progress.value.copy(
+                                    phase = EnginePhase.WAITING_RETRY_OR_FLOOD,
+                                    floodWaitRemainingSeconds = remaining,
+                                    statusMessage = "Telegram FloodWait: resuming ${item.fileName} in ${remaining}s",
+                                )
+                            }
                             delay(1_000L)
                         }
                     }

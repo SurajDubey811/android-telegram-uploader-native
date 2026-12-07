@@ -70,4 +70,37 @@ class DashboardScreenTest {
         composeRule.onAllNodesWithText("Start Upload")[0].performClick()
         assertTrue(started)
     }
+
+    @Test
+    fun rendersCombinedRecentActivityEntry() {
+        composeRule.setContent {
+            TelethonUploaderTheme(themeMode = ThemeMode.LIGHT, dynamicColor = false) {
+                DashboardScreen(
+                    state = DashboardUiState(
+                        recentActivity = listOf(
+                            RecentActivityEntry(
+                                key = "item_1_4",
+                                title = "vacation.mp4",
+                                subtitle = "Staged → Uploaded (msg 901)",
+                                badgeLabel = "Uploaded",
+                                tone = ActivityTone.SUCCESS,
+                                timestampMs = 1_700_000_000_000L,
+                            )
+                        ),
+                    ),
+                    onStartUpload = {},
+                    onPauseAfterCurrent = {},
+                    onStopNow = {},
+                    onRetryFailed = {},
+                    onOpenLibrary = {},
+                    onOpenRecovery = {},
+                    onOpenTelegramSetup = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("dashboard_list").performScrollToNode(hasText("vacation.mp4"))
+        composeRule.onNodeWithText("vacation.mp4").assertIsDisplayed()
+        composeRule.onNodeWithText("Staged → Uploaded (msg 901)").assertIsDisplayed()
+    }
 }

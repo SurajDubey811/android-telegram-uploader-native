@@ -72,6 +72,8 @@ interface MediaStageGateway {
         protectedJobIds: Set<Long>,
         maxStagingCapBytes: Long,
     )
+
+    suspend fun deleteSourceDocument(documentUri: String): Boolean = false
 }
 
 interface TelegramGateway {
@@ -147,6 +149,8 @@ interface UploadStoreGateway {
     ): UploadItem
 
     suspend fun markTempCleaned(id: Long)
+
+    suspend fun markSourceMissing(id: Long) = Unit
 
     suspend fun markAmbiguous(
         id: Long,

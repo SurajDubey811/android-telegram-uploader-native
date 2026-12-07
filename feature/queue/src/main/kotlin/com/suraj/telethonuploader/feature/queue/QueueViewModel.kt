@@ -33,7 +33,7 @@ class QueueViewModel @Inject constructor(
     private val filterFlow = MutableStateFlow(QueueFilter.ALL_ACTIVE)
 
     val uiState: StateFlow<QueueUiState> = combine(
-        uploadRepository.allItems,
+        uploadRepository.activeRootItems,
         uploadRepository.progress,
         filterFlow,
     ) { all, progress, filter ->

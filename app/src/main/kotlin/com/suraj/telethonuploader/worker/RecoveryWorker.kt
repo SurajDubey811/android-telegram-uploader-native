@@ -8,6 +8,7 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
+import com.suraj.telethonuploader.R
 import com.suraj.telethonuploader.TelethonUploaderApp
 import com.suraj.telethonuploader.core.common.RedactingLogger
 import com.suraj.telethonuploader.data.repository.SettingsRepository
@@ -68,7 +69,7 @@ class RecoveryWorker @AssistedInject constructor(
             applicationContext,
             TelethonUploaderApp.CHANNEL_PROGRESS,
         )
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(R.drawable.ic_stat_upload)
             .setContentTitle("Resuming Video Uploads")
             .setContentText("Checking queue & uploading pending videos safely")
             .setOngoing(true)

@@ -27,6 +27,7 @@ class StagingStorageManager @Inject constructor(
     private val directoryProvider: AppDirectoryProvider,
     private val contentHasher: ContentHasher,
     private val videoMetadataReader: VideoMetadataReader,
+    private val safTreeReader: SafTreeReader,
     private val dispatchers: AppDispatchers,
     private val logger: RedactingLogger,
 ) : MediaStageGateway {
@@ -172,6 +173,15 @@ class StagingStorageManager @Inject constructor(
         if (!file.exists()) return@withContext true
         if (!isInsideStagingRoot(file)) return@withContext false
         file.deleteRecursively() && !file.exists()
+    }
+
+    override suspend fun deleteSourceDocument(documentUri: String): Boolean = withContext(dispatchers.io) {
+        when (safTreeReader.deleteDocument(Uri.parse(documentUri))) {
+            SafDeleteOutcome.DELETED,
+            SafDeleteOutcome.ALREADY_MISSING -> true
+            SafDeleteOutcome.PERMISSION_DENIED,
+            SafDeleteOutcome.FAILED -> false
+        }
     }
 
     override suspend fun enforceStagingCapAndSweepOrphans(

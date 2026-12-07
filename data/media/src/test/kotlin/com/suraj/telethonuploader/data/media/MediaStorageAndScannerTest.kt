@@ -58,6 +58,7 @@ class MediaStorageAndScannerTest {
             directoryProvider = AppDirectoryProvider(context),
             contentHasher = contentHasher,
             videoMetadataReader = VideoMetadataReader(logger),
+            safTreeReader = AndroidSafTreeReader(context, logger),
             dispatchers = AppDispatchers(io = Dispatchers.IO, default = Dispatchers.Default, main = Dispatchers.Main),
             logger = logger,
         )

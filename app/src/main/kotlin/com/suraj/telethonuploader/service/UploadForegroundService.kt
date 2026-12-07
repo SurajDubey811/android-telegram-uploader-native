@@ -13,6 +13,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.suraj.telethonuploader.MainActivity
+import com.suraj.telethonuploader.R
 import com.suraj.telethonuploader.TelethonUploaderApp
 import com.suraj.telethonuploader.core.common.AppDispatchers
 import com.suraj.telethonuploader.core.common.Formatting
@@ -182,13 +183,17 @@ class UploadForegroundService : Service() {
             val pct = (snap.currentFraction * 100f).toInt().coerceIn(0, 100)
             val speed = Formatting.formatSpeed(snap.currentSpeedBytesPerSec)
             val eta = Formatting.formatDurationSeconds(snap.etaSeconds)
-            "$pct% • ${Formatting.formatBytes(snap.currentBytesTransferred)} / ${Formatting.formatBytes(snap.currentTotalBytes)} • $speed • ETA $eta"
+            val nextPart = snap.nextStagingFileName?.let { nextName ->
+                val nextPct = (snap.nextStagingFraction * 100f).toInt().coerceIn(0, 100)
+                " • Staging next: $nextName ($nextPct%)"
+            }.orEmpty()
+            "$pct% • ${Formatting.formatBytes(snap.currentBytesTransferred)} / ${Formatting.formatBytes(snap.currentTotalBytes)} • $speed • ETA $eta$nextPart"
         } else {
             snap.statusMessage
         }
 
         val builder = NotificationCompat.Builder(this, TelethonUploaderApp.CHANNEL_PROGRESS)
-            .setSmallIcon(android.R.drawable.stat_sys_upload)
+            .setSmallIcon(R.drawable.ic_stat_upload)
             .setContentTitle(title)
             .setContentText(progressText)
             .setContentIntent(openIntent)
@@ -213,7 +218,7 @@ class UploadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return NotificationCompat.Builder(this, TelethonUploaderApp.CHANNEL_STATUS)
-            .setSmallIcon(android.R.drawable.stat_sys_upload_done)
+            .setSmallIcon(R.drawable.ic_stat_upload_done)
             .setContentTitle("Telegram Video Uploader")
             .setContentText(text)
             .setContentIntent(openIntent)

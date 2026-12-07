@@ -1,6 +1,7 @@
 package com.suraj.telethonuploader.core.storage
 
 import android.content.Context
+import android.os.StatFs
 import com.suraj.telethonuploader.core.common.LogEntry
 import com.suraj.telethonuploader.core.common.LogSink
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -22,6 +23,40 @@ class AppDirectoryProvider @Inject constructor(
     fun tdlibRootDir(): File = File(context.filesDir, "tdlib").apply { mkdirs() }
 
     fun logsDir(): File = File(context.filesDir, "logs").apply { mkdirs() }
+}
+
+data class DeviceStorageStats(
+    val totalDeviceBytes: Long = 0L,
+    val availableDeviceBytes: Long = 0L,
+    val stagingUsedBytes: Long = 0L,
+    val tdlibCacheBytes: Long = 0L,
+)
+
+@Singleton
+class DeviceStorageReader @Inject constructor(
+    private val directoryProvider: AppDirectoryProvider,
+) {
+    fun readStats(): DeviceStorageStats {
+        val stagingDir = directoryProvider.stagingRootDir()
+        val tdlibDir = directoryProvider.tdlibRootDir()
+        val (totalBytes, availableBytes) = runCatching {
+            val statFs = StatFs(stagingDir.absolutePath)
+            statFs.totalBytes to statFs.availableBytes
+        }.getOrElse {
+            stagingDir.totalSpace to stagingDir.usableSpace
+        }
+        return DeviceStorageStats(
+            totalDeviceBytes = totalBytes.coerceAtLeast(0L),
+            availableDeviceBytes = availableBytes.coerceAtLeast(0L),
+            stagingUsedBytes = directorySize(stagingDir),
+            tdlibCacheBytes = directorySize(tdlibDir),
+        )
+    }
+
+    private fun directorySize(dir: File): Long {
+        if (!dir.exists()) return 0L
+        return dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
 }
 
 @Singleton

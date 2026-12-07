@@ -2,15 +2,12 @@ package com.suraj.telethonuploader.feature.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.suraj.telethonuploader.core.common.LogEntry
 import com.suraj.telethonuploader.core.network.NetworkState
 import com.suraj.telethonuploader.data.repository.AuthRepository
-import com.suraj.telethonuploader.data.repository.LogRepository
 import com.suraj.telethonuploader.data.repository.SettingsRepository
 import com.suraj.telethonuploader.data.repository.UploadRepository
 import com.suraj.telethonuploader.domain.model.QueueSummary
 import com.suraj.telethonuploader.domain.model.TelegramAuthState
-import com.suraj.telethonuploader.domain.model.UploadActivityEvent
 import com.suraj.telethonuploader.domain.model.UploadProgressSnapshot
 import com.suraj.telethonuploader.domain.model.UploadSettings
 import com.suraj.telethonuploader.domain.usecase.RetryFailedUseCase
@@ -30,7 +27,7 @@ data class DashboardUiState(
     val networkState: NetworkState = NetworkState(),
     val authState: TelegramAuthState = TelegramAuthState.Unconfigured,
     val settings: UploadSettings = UploadSettings(),
-    val recentEvents: List<UploadActivityEvent> = emptyList(),
+    val recentActivity: List<RecentActivityEntry> = emptyList(),
     val snackbarMessage: String? = null,
 )
 
@@ -57,9 +54,16 @@ class DashboardViewModel @Inject constructor(
         combine(
             settingsRepository.settingsFlow,
             uploadRepository.recentEvents,
+            uploadRepository.allItems,
             snackbarFlow,
-        ) { settings, events, snack ->
-            Triple(settings, events.take(15), snack)
+        ) { settings, events, allItems, snack ->
+            val namesById = allItems.associate { it.id to it.fileName }
+            val aggregated = RecentActivityAggregator.aggregate(
+                events = events,
+                itemNamesById = namesById,
+                limit = 15,
+            )
+            Triple(settings, aggregated, snack)
         },
     ) { left, right ->
         DashboardUiState(
@@ -68,7 +72,7 @@ class DashboardViewModel @Inject constructor(
             networkState = left.third,
             authState = left.fourth,
             settings = right.first,
-            recentEvents = right.second,
+            recentActivity = right.second,
             snackbarMessage = right.third,
         )
     }.stateIn(

@@ -166,7 +166,31 @@ data class UploadSettings(
     val selectedChannelTitle: String? = null,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val floodWaitMaxSeconds: Long = 3_600L,
+    val deleteSourceAfterUpload: Boolean = false,
 )
+
+data class SourceDeleteSummary(
+    val deletedCount: Int = 0,
+    val freedBytes: Long = 0L,
+    val alreadyMissingCount: Int = 0,
+    val permissionDeniedCount: Int = 0,
+    val failedCount: Int = 0,
+)
+
+data class PhoneStorageStatus(
+    val totalDeviceBytes: Long = 0L,
+    val availableDeviceBytes: Long = 0L,
+    val stagingUsedBytes: Long = 0L,
+    val tdlibCacheBytes: Long = 0L,
+    val reclaimableUploadedCount: Int = 0,
+    val reclaimableUploadedBytes: Long = 0L,
+) {
+    val usedDeviceBytes: Long
+        get() = (totalDeviceBytes - availableDeviceBytes).coerceAtLeast(0L)
+
+    val usedFraction: Float
+        get() = if (totalDeviceBytes <= 0L) 0f else (usedDeviceBytes.toDouble() / totalDeviceBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+}
 
 enum class EnginePhase {
     IDLE,
@@ -198,9 +222,15 @@ data class UploadProgressSnapshot(
     val totalInRun: Int = 0,
     val statusMessage: String = "Idle",
     val lastError: String? = null,
+    val nextStagingFileName: String? = null,
+    val nextStagingBytes: Long = 0L,
+    val nextStagingTotalBytes: Long = 0L,
 ) {
     val currentFraction: Float
         get() = if (currentTotalBytes <= 0L) 0f else (currentBytesTransferred.toDouble() / currentTotalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+
+    val nextStagingFraction: Float
+        get() = if (nextStagingTotalBytes <= 0L) 0f else (nextStagingBytes.toDouble() / nextStagingTotalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
 }
 
 enum class ReconciliationDecision {

@@ -47,6 +47,7 @@ class SettingsStorage @Inject constructor(
                 ThemeMode.valueOf(prefs[KEY_THEME_MODE] ?: ThemeMode.SYSTEM.name)
             }.getOrDefault(ThemeMode.SYSTEM),
             floodWaitMaxSeconds = prefs[KEY_FLOOD_WAIT_MAX_SECONDS] ?: 3_600L,
+            deleteSourceAfterUpload = prefs[KEY_DELETE_SOURCE_AFTER_UPLOAD] ?: false,
         )
     }
 
@@ -82,6 +83,7 @@ class SettingsStorage @Inject constructor(
             }
             prefs[KEY_THEME_MODE] = next.themeMode.name
             prefs[KEY_FLOOD_WAIT_MAX_SECONDS] = next.floodWaitMaxSeconds.coerceIn(60L, 86_400L)
+            prefs[KEY_DELETE_SOURCE_AFTER_UPLOAD] = next.deleteSourceAfterUpload
         }
     }
 
@@ -100,5 +102,6 @@ class SettingsStorage @Inject constructor(
         private val KEY_CHANNEL_TITLE = stringPreferencesKey("selected_channel_title")
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_FLOOD_WAIT_MAX_SECONDS = longPreferencesKey("flood_wait_max_seconds")
+        private val KEY_DELETE_SOURCE_AFTER_UPLOAD = booleanPreferencesKey("delete_source_after_upload")
     }
 }

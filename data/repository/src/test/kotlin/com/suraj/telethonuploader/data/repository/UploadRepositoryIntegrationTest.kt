@@ -9,8 +9,11 @@ import com.suraj.telethonuploader.core.common.RedactingLogger
 import com.suraj.telethonuploader.core.database.UploadDatabase
 import com.suraj.telethonuploader.core.network.ConnectivityObserver
 import com.suraj.telethonuploader.core.network.NetworkState
+import com.suraj.telethonuploader.core.storage.AppDirectoryProvider
+import com.suraj.telethonuploader.core.storage.DeviceStorageReader
 import com.suraj.telethonuploader.core.storage.SettingsStorage
 import com.suraj.telethonuploader.data.media.FingerprintGenerator
+import com.suraj.telethonuploader.data.media.SafDeleteOutcome
 import com.suraj.telethonuploader.data.media.SafTreeReader
 import com.suraj.telethonuploader.domain.model.ChannelPermissionStatus
 import com.suraj.telethonuploader.domain.model.DryRunDisposition
@@ -81,6 +84,7 @@ class UploadRepositoryIntegrationTest {
                 override fun currentState(): NetworkState = networkState.value
             },
             settingsStorage = settingsStorage,
+            deviceStorageReader = DeviceStorageReader(AppDirectoryProvider(context)),
             dispatchers = AppDispatchers(Dispatchers.IO, Dispatchers.Default, Dispatchers.Main),
             clock = clock,
             logger = logger,
@@ -120,32 +124,109 @@ class UploadRepositoryIntegrationTest {
         assertEquals(true, uploaded.tempCleaned)
         assertEquals(UploadStatus.FAILED, failed.status)
     }
+
+    @Test
+    fun switchingFoldersScopesQueueDryRunAndUploadToActiveFolderOnly() = runTest {
+        settingsStorage.updateSettings {
+            it.copy(selectedChannelId = -100123L, selectedChannelTitle = "Repo Channel")
+        }
+
+        // Select Folder A (leaves items PENDING)
+        repository.scanFolder("content://tree/folderA")
+        assertEquals(2, repository.activeRootItems.first().size)
+
+        // Switch to Folder B
+        repository.scanFolder("content://tree/folderB")
+        val activeItemsB = repository.activeRootItems.first()
+        assertEquals(listOf("b_clip.mp4"), activeItemsB.map { it.fileName })
+        assertEquals(1, repository.queueSummary.first().totalDiscovered)
+
+        // Dry run & upload pipeline only process Folder B
+        val dryB = repository.dryRun()
+        assertEquals(listOf("b_clip.mp4"), dryB.entries.map { it.fileName })
+
+        val summary = repository.runUploadPipeline(includeFailed = false)
+        assertEquals(1, summary.uploadedCount)
+        assertEquals(0, summary.failedCount)
+
+        // Folder A's items remain untouched PENDING while Folder B is UPLOADED
+        val all = repository.allItems.first()
+        assertEquals(UploadStatus.UPLOADED, all.first { it.fileName == "b_clip.mp4" }.status)
+        assertEquals(UploadStatus.PENDING, all.first { it.fileName == "normal.mp4" }.status)
+
+        // Switching back to Folder A scopes active view back to Folder A without losing Folder B history
+        repository.scanFolder("content://tree/folderA")
+        assertEquals(listOf("normal.mp4", "oversized.mp4"), repository.activeRootItems.first().map { it.fileName })
+        assertEquals(UploadStatus.UPLOADED, repository.allItems.first().first { it.fileName == "b_clip.mp4" }.status)
+    }
+
+    @Test
+    fun deleteUploadedSourceFilesOnlyDeletesConfirmedUploadedItemsAndMarksSourceMissing() = runTest {
+        settingsStorage.updateSettings {
+            it.copy(selectedChannelId = -100123L, selectedChannelTitle = "Repo Channel")
+        }
+        repository.scanFolder("content://tree/videos")
+        repository.runUploadPipeline(includeFailed = false)
+
+        val delSummary = repository.deleteUploadedSourceFiles(activeFolderOnly = true)
+        assertEquals(1, delSummary.deletedCount)
+        assertEquals(10_000L, delSummary.freedBytes)
+        assertEquals(0, delSummary.permissionDeniedCount)
+
+        val items = repository.activeRootItems.first()
+        assertEquals(true, items.first { it.fileName == "normal.mp4" }.sourceMissing)
+        assertEquals(false, items.first { it.fileName == "oversized.mp4" }.sourceMissing)
+
+        // Calling again should find 0 remaining deletable files
+        val secondSummary = repository.deleteUploadedSourceFiles(activeFolderOnly = true)
+        assertEquals(0, secondSummary.deletedCount)
+    }
 }
 
 private class StubSafReader : SafTreeReader {
+    val deletedUris = mutableListOf<String>()
     override fun takeReadPermission(treeUri: android.net.Uri) = Unit
     override fun hasPersistedReadPermission(treeUri: android.net.Uri): Boolean = true
     override fun getTreeDisplayName(treeUri: android.net.Uri): String = "1DMP Videos"
-    override fun scanVideosRecursively(treeUri: android.net.Uri, supportedExtensions: Set<String>): List<DiscoveredSafVideo> = listOf(
-        DiscoveredSafVideo(
-            treeUri = treeUri.toString(),
-            documentUri = "content://doc/1",
-            relativePath = "sub/normal.mp4",
-            fileName = "normal.mp4",
-            mimeType = "video/mp4",
-            sizeBytes = 10_000L,
-            lastModifiedMs = 100L,
-        ),
-        DiscoveredSafVideo(
-            treeUri = treeUri.toString(),
-            documentUri = "content://doc/2",
-            relativePath = "sub/oversized.mp4",
-            fileName = "oversized.mp4",
-            mimeType = "video/mp4",
-            sizeBytes = 3_000_000_000L, // > 2000 MiB standard limit
-            lastModifiedMs = 200L,
-        ),
-    )
+    override fun deleteDocument(documentUri: android.net.Uri): SafDeleteOutcome {
+        deletedUris += documentUri.toString()
+        return SafDeleteOutcome.DELETED
+    }
+    override fun scanVideosRecursively(treeUri: android.net.Uri, supportedExtensions: Set<String>): List<DiscoveredSafVideo> =
+        if (treeUri.toString().endsWith("folderB")) {
+            listOf(
+                DiscoveredSafVideo(
+                    treeUri = treeUri.toString(),
+                    documentUri = "content://doc/b1",
+                    relativePath = "b_clip.mp4",
+                    fileName = "b_clip.mp4",
+                    mimeType = "video/mp4",
+                    sizeBytes = 12_000L,
+                    lastModifiedMs = 300L,
+                )
+            )
+        } else {
+            listOf(
+                DiscoveredSafVideo(
+                    treeUri = treeUri.toString(),
+                    documentUri = "content://doc/1",
+                    relativePath = "sub/normal.mp4",
+                    fileName = "normal.mp4",
+                    mimeType = "video/mp4",
+                    sizeBytes = 10_000L,
+                    lastModifiedMs = 100L,
+                ),
+                DiscoveredSafVideo(
+                    treeUri = treeUri.toString(),
+                    documentUri = "content://doc/2",
+                    relativePath = "sub/oversized.mp4",
+                    fileName = "oversized.mp4",
+                    mimeType = "video/mp4",
+                    sizeBytes = 3_000_000_000L, // > 2000 MiB standard limit
+                    lastModifiedMs = 200L,
+                ),
+            )
+        }
 }
 
 private class StubMediaStage : MediaStageGateway {

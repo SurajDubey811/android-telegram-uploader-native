@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Preview
 import androidx.compose.material.icons.filled.Refresh
@@ -33,16 +34,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suraj.telethonuploader.core.common.Formatting
+import com.suraj.telethonuploader.core.ui.ConfirmationDialog
 import com.suraj.telethonuploader.core.ui.EmptyStateCard
 import com.suraj.telethonuploader.core.ui.KeyValueRow
 import com.suraj.telethonuploader.core.ui.SectionCard
 import com.suraj.telethonuploader.core.ui.StatusBadge
+import com.suraj.telethonuploader.domain.model.UploadStatus
 
 @Composable
 fun LibraryRoute(
@@ -63,6 +69,7 @@ fun LibraryRoute(
         onRescan = viewModel::rescanActiveRoot,
         onDryRun = viewModel::runDryRun,
         onDismissDryRun = viewModel::dismissDryRun,
+        onDeleteUploaded = viewModel::deleteUploadedFromPhone,
         onSearchChanged = viewModel::onSearchQueryChanged,
     )
 }
@@ -75,8 +82,23 @@ fun LibraryScreen(
     onRescan: () -> Unit,
     onDryRun: () -> Unit,
     onDismissDryRun: () -> Unit,
+    onDeleteUploaded: () -> Unit,
     onSearchChanged: (String) -> Unit,
 ) {
+    var showDeleteConfirmation by remember { mutableStateOf(false) }
+
+    if (showDeleteConfirmation) {
+        ConfirmationDialog(
+            title = "Delete Uploaded Videos from Phone?",
+            message = "Delete ${state.deletableUploadedCount} already-uploaded video(s) (${Formatting.formatBytes(state.deletableUploadedBytes)}) from phone storage? Only files with confirmed Telegram uploads will be deleted. This cannot be undone.",
+            confirmLabel = "Delete from Phone",
+            onConfirm = {
+                showDeleteConfirmation = false
+                onDeleteUploaded()
+            },
+            onDismiss = { showDeleteConfirmation = false },
+        )
+    }
     state.dryRunReport?.let { report ->
         AlertDialog(
             onDismissRequest = onDismissDryRun,
@@ -115,6 +137,9 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.secondary,
                     )
                 }
+                state.deleteStatusMessage?.let { msg ->
+                    Text(msg, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+                }
                 state.errorMessage?.let { err ->
                     Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
@@ -122,24 +147,33 @@ fun LibraryScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Button(onClick = onPickFolder, enabled = !state.isScanning) {
+                    Button(onClick = onPickFolder, enabled = !state.isScanning && !state.isDeletingUploaded) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null)
                         Text(" Choose Folder")
                     }
                     if (state.activeRoot != null) {
-                        FilledTonalButton(onClick = onRescan, enabled = !state.isScanning) {
+                        FilledTonalButton(onClick = onRescan, enabled = !state.isScanning && !state.isDeletingUploaded) {
                             Icon(Icons.Default.Refresh, contentDescription = null)
                             Text(" Rescan")
                         }
                     }
                     if (state.videos.isNotEmpty()) {
-                        OutlinedButton(onClick = onDryRun, enabled = !state.isScanning) {
+                        OutlinedButton(onClick = onDryRun, enabled = !state.isScanning && !state.isDeletingUploaded) {
                             Icon(Icons.Default.Preview, contentDescription = null)
                             Text(" Dry Run")
                         }
                     }
+                    if (state.deletableUploadedCount > 0) {
+                        OutlinedButton(
+                            onClick = { showDeleteConfirmation = true },
+                            enabled = !state.isScanning && !state.isDeletingUploaded,
+                        ) {
+                            Icon(Icons.Default.DeleteOutline, contentDescription = null)
+                            Text(" Delete Uploaded (${state.deletableUploadedCount})")
+                        }
+                    }
                 }
-                if (state.isScanning) {
+                if (state.isScanning || state.isDeletingUploaded) {
                     CircularProgressIndicator(modifier = Modifier.padding(top = 4.dp))
                 }
             }
@@ -193,7 +227,13 @@ fun LibraryScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(Formatting.formatBytes(item.sizeBytes), style = MaterialTheme.typography.labelMedium)
+                            val sizePart = Formatting.formatBytes(item.sizeBytes)
+                            val label = if (item.status == UploadStatus.UPLOADED && item.sourceMissing) {
+                                "$sizePart • Deleted from phone"
+                            } else {
+                                sizePart
+                            }
+                            Text(label, style = MaterialTheme.typography.labelMedium)
                             Text(item.uploadMarker, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

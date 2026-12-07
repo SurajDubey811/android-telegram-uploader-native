@@ -259,6 +259,93 @@ class SequentialUploadEngineTest {
         assertEquals(UploadStatus.PENDING, store.getById(missingItem.id)!!.status)
     }
 
+    @Test
+    fun pipelinesStagingOfNextVideoWhileCurrentVideoIsUploadingWithOneItemLookahead() = runTest {
+        store.seedItem(id = 1L, name = "v1.mp4", sizeBytes = 1_000L, fingerprint = "pipe1")
+        store.seedItem(id = 2L, name = "v2.mp4", sizeBytes = 1_000L, fingerprint = "pipe2")
+        store.seedItem(id = 3L, name = "v3.mp4", sizeBytes = 1_000L, fingerprint = "pipe3")
+
+        val send1Started = CompletableDeferred<Unit>()
+        val releaseSend1 = CompletableDeferred<Unit>()
+        val stage2Started = CompletableDeferred<Unit>()
+
+        mediaStage.onStageCopy = { item ->
+            if (item.id == 2L) {
+                stage2Started.complete(Unit)
+            }
+        }
+        telegram.onSendVideo = { _, stagedPath, _ ->
+            if (stagedPath.contains("job_1")) {
+                send1Started.complete(Unit)
+                releaseSend1.await()
+            }
+            TelegramSendResult(messageId = 600L, captionSent = "ok")
+        }
+
+        val runner = async { engine.run(defaultSettings) }
+        send1Started.await()
+        // While video 1 is still uploading, video 2 must start pre-staging concurrently
+        stage2Started.await()
+        // Strict 1-item lookahead: video 3 must NOT stage until video 1 finishes and video 2 is consumed
+        assertTrue(mediaStage.stagedJobIds.contains(1L))
+        assertTrue(mediaStage.stagedJobIds.contains(2L))
+        assertFalse(mediaStage.stagedJobIds.contains(3L))
+
+        releaseSend1.complete(Unit)
+        val summary = runner.await()
+        assertEquals(3, summary.uploadedCount)
+        assertEquals(listOf(1L, 2L, 3L), mediaStage.stagedJobIds)
+    }
+
+    @Test
+    fun stagingPipelineRespectsMaxStagingCapBytesBeforePrestagingNext() = runTest {
+        store.seedItem(id = 1L, name = "big1.mp4", sizeBytes = 3_000L, fingerprint = "cap1")
+        store.seedItem(id = 2L, name = "big2.mp4", sizeBytes = 3_000L, fingerprint = "cap2")
+
+        val send1Started = CompletableDeferred<Unit>()
+        val releaseSend1 = CompletableDeferred<Unit>()
+        telegram.onSendVideo = { _, stagedPath, _ ->
+            if (stagedPath.contains("job_1")) {
+                send1Started.complete(Unit)
+                releaseSend1.await()
+            }
+            TelegramSendResult(messageId = 700L, captionSent = "ok")
+        }
+
+        val cappedSettings = defaultSettings.copy(maxStagingCapBytes = 4_000L)
+        val runner = async { engine.run(cappedSettings) }
+        send1Started.await()
+        kotlinx.coroutines.yield()
+
+        // 3000 + 3000 > 4000 cap, so item 2 must wait until item 1 finishes and frees its staged file
+        assertEquals(listOf(1L), mediaStage.stagedJobIds)
+
+        releaseSend1.complete(Unit)
+        val summary = runner.await()
+        assertEquals(2, summary.uploadedCount)
+        assertEquals(listOf(1L, 2L), mediaStage.stagedJobIds)
+    }
+
+    @Test
+    fun autoDeleteSourceFileRunsOnlyAfterConfirmedUploadAndNeverOnAmbiguous() = runTest {
+        store.seedItem(id = 1L, name = "ok.mp4", sizeBytes = 1_000L, fingerprint = "del1")
+        store.seedItem(id = 2L, name = "ambig.mp4", sizeBytes = 1_000L, fingerprint = "del2")
+
+        telegram.onSendVideo = { _, stagedPath, _ ->
+            if (stagedPath.contains("job_2")) {
+                throw SocketTimeoutException("Timeout waiting for confirmation")
+            }
+            TelegramSendResult(messageId = 800L, captionSent = "ok")
+        }
+
+        val summary = engine.run(defaultSettings.copy(deleteSourceAfterUpload = true))
+        assertEquals(1, summary.uploadedCount)
+        assertEquals(1, summary.ambiguousCount)
+        assertEquals(listOf("content://doc/1"), mediaStage.deletedSourceUris)
+        assertTrue(store.getById(1L)!!.sourceMissing)
+        assertFalse(store.getById(2L)!!.sourceMissing)
+    }
+
     init {
         // Connect mediaStage global ordering with store for assertTrue(commitIdx < deleteIdx)
     }
@@ -376,6 +463,10 @@ private class InMemoryUploadStoreGateway(private val clock: Clock) : UploadStore
         items[id]?.let { items[id] = it.copy(stagedFilePath = null, tempCleaned = true) }
     }
 
+    override suspend fun markSourceMissing(id: Long) {
+        items[id]?.let { items[id] = it.copy(sourceMissing = true) }
+    }
+
     override suspend fun markAmbiguous(
         id: Long,
         errorCode: String,
@@ -437,6 +528,7 @@ private class FakeMediaStageGateway(
 ) : MediaStageGateway {
     val stagedJobIds = mutableListOf<Long>()
     val deletedJobIds = mutableListOf<Long>()
+    val deletedSourceUris = mutableListOf<String>()
     val failCleanupForJobIds = mutableSetOf<Long>()
     val operationLog = mutableListOf<Pair<Long, String>>()
     var onStageCopy: (suspend (UploadItem) -> Unit)? = null
@@ -473,6 +565,10 @@ private class FakeMediaStageGateway(
 
     override suspend fun deleteOrphanPath(path: String): Boolean = true
     override suspend fun enforceStagingCapAndSweepOrphans(protectedJobIds: Set<Long>, maxStagingCapBytes: Long) = Unit
+    override suspend fun deleteSourceDocument(documentUri: String): Boolean {
+        deletedSourceUris += documentUri
+        return true
+    }
 }
 
 private class FakeTelegramGateway : TelegramGateway {
