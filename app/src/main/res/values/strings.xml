@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">Telegram Video Uploader</string>
+    <string name="notif_channel_progress_name">Active Video Uploads</string>
+    <string name="notif_channel_progress_desc">Live upload progress, speed, pause and stop controls</string>
+    <string name="notif_channel_status_name">Upload Summaries &amp; Alerts</string>
+    <string name="notif_channel_status_desc">Completion, ambiguous detection, and failure notifications</string>
+</resources>

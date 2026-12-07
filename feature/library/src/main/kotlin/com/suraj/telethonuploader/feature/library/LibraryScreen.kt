@@ -1,0 +1,204 @@
+package com.suraj.telethonuploader.feature.library
+
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Preview
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VideoLibrary
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.suraj.telethonuploader.core.common.Formatting
+import com.suraj.telethonuploader.core.ui.EmptyStateCard
+import com.suraj.telethonuploader.core.ui.KeyValueRow
+import com.suraj.telethonuploader.core.ui.SectionCard
+import com.suraj.telethonuploader.core.ui.StatusBadge
+
+@Composable
+fun LibraryRoute(
+    viewModel: LibraryViewModel = hiltViewModel(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val treePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.scanSelectedTree(uri)
+        }
+    }
+
+    LibraryScreen(
+        state = state,
+        onPickFolder = { treePickerLauncher.launch(null) },
+        onRescan = viewModel::rescanActiveRoot,
+        onDryRun = viewModel::runDryRun,
+        onDismissDryRun = viewModel::dismissDryRun,
+        onSearchChanged = viewModel::onSearchQueryChanged,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LibraryScreen(
+    state: LibraryUiState,
+    onPickFolder: () -> Unit,
+    onRescan: () -> Unit,
+    onDryRun: () -> Unit,
+    onDismissDryRun: () -> Unit,
+    onSearchChanged: (String) -> Unit,
+) {
+    state.dryRunReport?.let { report ->
+        AlertDialog(
+            onDismissRequest = onDismissDryRun,
+            title = { Text("Dry-Run Preview (Read-Only)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    KeyValueRow("Would Upload", "${report.wouldUploadCount} (${Formatting.formatBytes(report.wouldUploadBytes)})")
+                    KeyValueRow("Already Uploaded", "${report.alreadyUploadedCount}")
+                    KeyValueRow("Oversized (Skipped/Fail)", "${report.oversizedCount}")
+                    KeyValueRow("Needs Recovery (Ambiguous)", "${report.needsRecoveryCount}")
+                    KeyValueRow("Active Size Limit", Formatting.formatBytes(report.maxAllowedBytes))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissDryRun) { Text("Close") }
+            },
+        )
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            SectionCard(title = "Android Source Folder (Read-Only SAF)") {
+                Text(
+                    text = state.activeRoot?.let { "Selected: ${it.displayName} (${it.lastFileCount} videos)" }
+                        ?: "Select Downloads/1DMP/Videos or any nested folder via Android Storage Access Framework.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                state.lastScanSummary?.let { scan ->
+                    Text(
+                        text = "Last scan: ${scan.totalFound} total • ${scan.newlyAdded} new • ${scan.alreadyUploaded} uploaded • ${Formatting.formatBytes(scan.totalBytes)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                state.errorMessage?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Button(onClick = onPickFolder, enabled = !state.isScanning) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null)
+                        Text(" Choose Folder")
+                    }
+                    if (state.activeRoot != null) {
+                        FilledTonalButton(onClick = onRescan, enabled = !state.isScanning) {
+                            Icon(Icons.Default.Refresh, contentDescription = null)
+                            Text(" Rescan")
+                        }
+                    }
+                    if (state.videos.isNotEmpty()) {
+                        OutlinedButton(onClick = onDryRun, enabled = !state.isScanning) {
+                            Icon(Icons.Default.Preview, contentDescription = null)
+                            Text(" Dry Run")
+                        }
+                    }
+                }
+                if (state.isScanning) {
+                    CircularProgressIndicator(modifier = Modifier.padding(top = 4.dp))
+                }
+            }
+        }
+
+        item {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = onSearchChanged,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                placeholder = { Text("Search filename or subfolder...") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        if (state.videos.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Default.VideoLibrary,
+                    title = "No Discovered Videos",
+                    subtitle = "Choose your Android video directory (e.g. Downloads/1DMP/Videos) to recursively index nested folders.",
+                    actionLabel = "Select Folder",
+                    onAction = onPickFolder,
+                )
+            }
+        } else {
+            items(state.videos, key = { it.id }) { item ->
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = item.fileName,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            )
+                            StatusBadge(item.status)
+                        }
+                        Text(
+                            text = item.relativePath,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(Formatting.formatBytes(item.sizeBytes), style = MaterialTheme.typography.labelMedium)
+                            Text(item.uploadMarker, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
