@@ -2,10 +2,13 @@ package com.suraj.telethonuploader.domain.upload
 
 import com.suraj.telethonuploader.core.common.Clock
 import com.suraj.telethonuploader.core.common.RedactingLogger
+import com.suraj.telethonuploader.domain.model.CaptionStyle
 import com.suraj.telethonuploader.domain.model.ChannelPermissionStatus
 import com.suraj.telethonuploader.domain.model.EnginePhase
+import com.suraj.telethonuploader.domain.model.QueueSortOrder
 import com.suraj.telethonuploader.domain.model.ReconciliationDecision
 import com.suraj.telethonuploader.domain.model.ReconciliationOutcome
+import com.suraj.telethonuploader.domain.model.ScanRoot
 import com.suraj.telethonuploader.domain.model.TargetChannel
 import com.suraj.telethonuploader.domain.model.TelegramAccount
 import com.suraj.telethonuploader.domain.model.TelegramAuthState
@@ -346,6 +349,83 @@ class SequentialUploadEngineTest {
         assertFalse(store.getById(2L)!!.sourceMissing)
     }
 
+    @Test
+    fun captionFormatterSupportsSubfolderTagsAndMarkerOnly() {
+        val tagged = CaptionMarkerFormatter.buildCaption(
+            fileName = "ep1.mp4",
+            uploadMarker = "[vid:123456]",
+            relativePath = "Season 01/Action Clips/ep1.mp4",
+            captionStyle = CaptionStyle.FILENAME_SUBFOLDER_TAGS,
+        )
+        assertEquals("ep1.mp4\n#Season_01 #Action_Clips\n[vid:123456]", tagged)
+
+        val markerOnly = CaptionMarkerFormatter.buildCaption(
+            fileName = "ep1.mp4",
+            uploadMarker = "[vid:123456]",
+            captionStyle = CaptionStyle.MARKER_ONLY,
+        )
+        assertEquals("[vid:123456]", markerOnly)
+    }
+
+    @Test
+    fun respectsQueueSortOrderPriorityPerFolderChannelAndPassesThumbnail() = runTest {
+        store.seedItem(id = 1L, name = "large.mp4", sizeBytes = 5_000L, fingerprint = "sort1", priorityOrder = 0L)
+        store.seedItem(id = 2L, name = "medium.mp4", sizeBytes = 3_000L, fingerprint = "sort2", priorityOrder = 10L)
+        store.seedItem(id = 3L, name = "small.mp4", sizeBytes = 1_000L, fingerprint = "sort3", priorityOrder = 0L)
+        store.activeRoot = ScanRoot(
+            treeUri = "content://tree/1",
+            displayName = "Folder 1",
+            lastScannedAtMs = 100L,
+            lastFileCount = 3,
+            isActive = true,
+            targetChannelId = -100999888L,
+            targetChannelLabel = "@folder_override",
+        )
+
+        val sentOrder = mutableListOf<Pair<Long, String>>()
+        val sentThumbs = mutableListOf<String?>()
+        telegram.onSendVideoWithThumb = { chatId, stagedPath, _, thumbPath ->
+            sentOrder += chatId to stagedPath
+            sentThumbs += thumbPath
+            TelegramSendResult(messageId = 950L, captionSent = "ok")
+        }
+
+        val summary = engine.run(defaultSettings.copy(queueSortOrder = QueueSortOrder.SIZE_ASC))
+        assertEquals(3, summary.uploadedCount)
+        assertEquals(
+            listOf(
+                -100999888L to "/tmp/job_2/medium.mp4", // prioritized first
+                -100999888L to "/tmp/job_3/small.mp4",  // then smallest
+                -100999888L to "/tmp/job_1/large.mp4",  // then largest
+            ),
+            sentOrder,
+        )
+        assertEquals(
+            listOf("/tmp/job_2/thumb.jpg", "/tmp/job_3/thumb.jpg", "/tmp/job_1/thumb.jpg"),
+            sentThumbs,
+        )
+    }
+
+    @Test
+    fun networkConstraintDropSetsPausedForNetworkDistinctFromPausedByUser() = runTest {
+        store.seedItem(id = 1L, name = "net1.mp4", sizeBytes = 1_000L, fingerprint = "net1")
+        store.seedItem(id = 2L, name = "net2.mp4", sizeBytes = 1_000L, fingerprint = "net2")
+
+        var allowNetwork = true
+        telegram.onSendVideo = { _, stagedPath, _ ->
+            if (stagedPath.contains("job_1")) {
+                allowNetwork = false
+            }
+            TelegramSendResult(messageId = 1001L, captionSent = "ok")
+        }
+
+        val summary = engine.run(defaultSettings, canTransferNow = { allowNetwork })
+        assertTrue(summary.pausedForNetwork)
+        assertFalse(summary.pausedByUser)
+        assertEquals(1, summary.uploadedCount)
+        assertEquals(UploadStatus.PENDING, store.getById(2L)!!.status)
+    }
+
     init {
         // Connect mediaStage global ordering with store for assertTrue(commitIdx < deleteIdx)
     }
@@ -355,6 +435,7 @@ private class FloodWaitTestException(val waitSeconds: Long) : RuntimeException("
 
 private class InMemoryUploadStoreGateway(private val clock: Clock) : UploadStoreGateway {
     private val items = linkedMapOf<Long, UploadItem>()
+    var activeRoot: ScanRoot? = null
     val activities = mutableListOf<Pair<Long?, String>>()
         get() = field
     val operationLog = mutableListOf<Pair<Long, String>>()
@@ -364,7 +445,13 @@ private class InMemoryUploadStoreGateway(private val clock: Clock) : UploadStore
 
     data class ActivityRow(val uploadItemId: Long?, val eventType: String, val message: String)
 
-    fun seedItem(id: Long, name: String, sizeBytes: Long, fingerprint: String): UploadItem {
+    fun seedItem(
+        id: Long,
+        name: String,
+        sizeBytes: Long,
+        fingerprint: String,
+        priorityOrder: Long = 0L,
+    ): UploadItem {
         val marker = CaptionMarkerFormatter.buildMarker(fingerprint)
         val item = UploadItem(
             id = id,
@@ -378,10 +465,13 @@ private class InMemoryUploadStoreGateway(private val clock: Clock) : UploadStore
             metadataFingerprint = fingerprint,
             uploadMarker = marker,
             status = UploadStatus.PENDING,
+            priorityOrder = priorityOrder,
         )
         items[id] = item
         return item
     }
+
+    override suspend fun getActiveScanRoot(): ScanRoot? = activeRoot
 
     fun forceStatusForTest(id: Long, status: UploadStatus, stagedPath: String? = null) {
         items[id] = items[id]!!.copy(status = status, stagedFilePath = stagedPath, targetChannelId = -10012345L)
@@ -548,6 +638,9 @@ private class FakeMediaStageGateway(
             width = 1920,
             height = 1080,
             reusedExisting = false,
+            thumbnailPath = "/tmp/job_${item.id}/thumb.jpg",
+            thumbnailWidth = 320,
+            thumbnailHeight = 180,
         )
     }
 
@@ -578,6 +671,7 @@ private class FakeTelegramGateway : TelegramGateway {
     val historyResponses = mutableMapOf<String, ChannelHistoryMatch>()
     val historyFailures = mutableSetOf<String>()
     var onSendVideo: (suspend (Long, String, String) -> TelegramSendResult)? = null
+    var onSendVideoWithThumb: (suspend (Long, String, String, String?) -> TelegramSendResult)? = null
 
     override suspend fun initializeIfConfigured() = Unit
     override suspend fun saveCredentialsAndInit(credentials: TelegramCredentials) = Unit
@@ -605,9 +699,13 @@ private class FakeTelegramGateway : TelegramGateway {
         width: Int,
         height: Int,
         onUploadProgress: (Long, Long) -> Unit,
+        thumbnailPath: String?,
+        thumbnailWidth: Int,
+        thumbnailHeight: Int,
     ): TelegramSendResult {
         onUploadProgress(100L, 100L)
-        return onSendVideo?.invoke(chatId, stagedFilePath, caption)
+        return onSendVideoWithThumb?.invoke(chatId, stagedFilePath, caption, thumbnailPath)
+            ?: onSendVideo?.invoke(chatId, stagedFilePath, caption)
             ?: TelegramSendResult(messageId = (100L..9999L).random(), captionSent = caption)
     }
 }

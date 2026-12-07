@@ -230,4 +230,125 @@ class UploadDaoTest {
         assertEquals(UploadStatus.UPLOADED, dao.findById(id)!!.status)
         assertNotNull(dao.findUploadedByContentHash("h"))
     }
+
+    @Test
+    fun skipAndPriorityOrderFilterAndSortQueueCandidates() = runTest {
+        val first = dao.upsertDiscoveredVideo(
+            treeUri = "content://tree/1",
+            documentUri = "content://doc/1",
+            relativePath = "a.mp4",
+            fileName = "a.mp4",
+            mimeType = "video/mp4",
+            sizeBytes = 100L,
+            lastModifiedMs = 1L,
+            metadataFingerprint = "fp1",
+            uploadMarker = "[vid:fp1]",
+            nowMs = 100L,
+        ).id
+        val second = dao.upsertDiscoveredVideo(
+            treeUri = "content://tree/1",
+            documentUri = "content://doc/2",
+            relativePath = "b.mp4",
+            fileName = "b.mp4",
+            mimeType = "video/mp4",
+            sizeBytes = 200L,
+            lastModifiedMs = 2L,
+            metadataFingerprint = "fp2",
+            uploadMarker = "[vid:fp2]",
+            nowMs = 200L,
+        ).id
+        val third = dao.upsertDiscoveredVideo(
+            treeUri = "content://tree/1",
+            documentUri = "content://doc/3",
+            relativePath = "c.mp4",
+            fileName = "c.mp4",
+            mimeType = "video/mp4",
+            sizeBytes = 300L,
+            lastModifiedMs = 3L,
+            metadataFingerprint = "fp3",
+            uploadMarker = "[vid:fp3]",
+            nowMs = 300L,
+        ).id
+
+        dao.setSkipped(first, true, 400L)
+        dao.prioritizeItem(third, 5L, 500L)
+
+        val summary = dao.observeQueueSummary().first()
+        assertEquals(2, summary.pendingCount)
+
+        val candidates = dao.listActiveQueueCandidates(listOf(UploadStatus.PENDING))
+        assertEquals(listOf(third, second), candidates.map { it.id })
+    }
+
+    @Test
+    fun migration1To2AddsColumnsAndPreservesRows() {
+        val db = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(ApplicationProvider.getApplicationContext())
+                .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(1) {
+                    override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS upload_items (
+                                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                tree_uri TEXT NOT NULL,
+                                document_uri TEXT NOT NULL,
+                                relative_path TEXT NOT NULL,
+                                file_name TEXT NOT NULL,
+                                mime_type TEXT NOT NULL,
+                                size_bytes INTEGER NOT NULL,
+                                last_modified_ms INTEGER NOT NULL,
+                                metadata_fingerprint TEXT NOT NULL,
+                                content_hash TEXT,
+                                upload_marker TEXT NOT NULL,
+                                status TEXT NOT NULL,
+                                staged_file_path TEXT,
+                                temp_cleaned INTEGER NOT NULL,
+                                retry_count INTEGER NOT NULL,
+                                next_retry_at_ms INTEGER,
+                                target_channel_id INTEGER,
+                                target_channel_label TEXT,
+                                telegram_message_id INTEGER,
+                                caption_sent TEXT,
+                                last_error_code TEXT,
+                                last_error_message TEXT,
+                                source_missing INTEGER NOT NULL,
+                                created_at_ms INTEGER NOT NULL,
+                                updated_at_ms INTEGER NOT NULL,
+                                uploaded_at_ms INTEGER
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS scan_roots (
+                                tree_uri TEXT PRIMARY KEY NOT NULL,
+                                display_name TEXT NOT NULL,
+                                last_scanned_at_ms INTEGER,
+                                last_file_count INTEGER NOT NULL,
+                                is_active INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            "INSERT INTO scan_roots VALUES ('content://tree/legacy', 'Legacy', 100, 1, 1)"
+                        )
+                    }
+
+                    override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        ).writableDatabase
+
+        try {
+            UploadDatabase.MIGRATION_1_2.migrate(db)
+            db.query("SELECT is_skipped, priority_order FROM upload_items").close()
+            db.query("SELECT target_channel_id, target_channel_label FROM scan_roots WHERE tree_uri = 'content://tree/legacy'").use { c ->
+                assertTrue(c.moveToFirst())
+                assertTrue(c.isNull(0))
+                assertTrue(c.isNull(1))
+            }
+        } finally {
+            db.close()
+        }
+    }
 }

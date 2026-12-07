@@ -5,6 +5,8 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -19,12 +21,23 @@ import javax.inject.Singleton
         UploadActivityEntity::class,
         ScanRootEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 @TypeConverters(UploadStatusConverters::class)
 abstract class UploadDatabase : RoomDatabase() {
     abstract fun uploadDao(): UploadDao
+
+    companion object {
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE upload_items ADD COLUMN is_skipped INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE upload_items ADD COLUMN priority_order INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE scan_roots ADD COLUMN target_channel_id INTEGER")
+                db.execSQL("ALTER TABLE scan_roots ADD COLUMN target_channel_label TEXT")
+            }
+        }
+    }
 }
 
 @Module
@@ -40,6 +53,7 @@ object DatabaseModule {
             UploadDatabase::class.java,
             dbFile.absolutePath,
         )
+            .addMigrations(UploadDatabase.MIGRATION_1_2)
             .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
             .fallbackToDestructiveMigrationOnDowngrade(false)
             .build()

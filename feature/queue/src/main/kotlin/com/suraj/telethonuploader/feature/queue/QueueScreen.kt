@@ -2,6 +2,8 @@ package com.suraj.telethonuploader.feature.queue
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +20,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +32,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.suraj.telethonuploader.core.common.Formatting
 import com.suraj.telethonuploader.core.ui.EmptyStateCard
 import com.suraj.telethonuploader.core.ui.StatusBadge
+import com.suraj.telethonuploader.domain.model.QueueSortOrder
 import com.suraj.telethonuploader.domain.model.UploadStatus
 
 @Composable
@@ -39,15 +43,24 @@ fun QueueRoute(
     QueueScreen(
         state = state,
         onFilterSelected = viewModel::setFilter,
+        onSortSelected = viewModel::setSortOrder,
+        onPrioritize = viewModel::prioritizeItem,
+        onSkip = viewModel::skipItem,
+        onRestore = viewModel::restoreItem,
         onRetrySingle = viewModel::retrySingleFailed,
         onRetryAllFailed = viewModel::retryAllFailedAndStart,
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun QueueScreen(
     state: QueueUiState,
     onFilterSelected: (QueueFilter) -> Unit,
+    onSortSelected: (QueueSortOrder) -> Unit = {},
+    onPrioritize: (Long) -> Unit = {},
+    onSkip: (Long) -> Unit = {},
+    onRestore: (Long) -> Unit = {},
     onRetrySingle: (Long) -> Unit,
     onRetryAllFailed: () -> Unit,
 ) {
@@ -57,7 +70,10 @@ fun QueueScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 FilterChip(
                     selected = state.filter == QueueFilter.ALL_ACTIVE,
                     onClick = { onFilterSelected(QueueFilter.ALL_ACTIVE) },
@@ -73,6 +89,26 @@ fun QueueScreen(
                     onClick = { onFilterSelected(QueueFilter.FAILED) },
                     label = { Text("Failed (${state.failedCount})") },
                 )
+                FilterChip(
+                    selected = state.filter == QueueFilter.SKIPPED,
+                    onClick = { onFilterSelected(QueueFilter.SKIPPED) },
+                    label = { Text("Skipped (${state.skippedCount})") },
+                )
+            }
+        }
+
+        item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                QueueSortOrder.entries.forEach { order ->
+                    FilterChip(
+                        selected = state.sortOrder == order,
+                        onClick = { onSortSelected(order) },
+                        label = { Text(order.label, style = MaterialTheme.typography.labelSmall) },
+                    )
+                }
             }
         }
 
@@ -115,16 +151,36 @@ fun QueueScreen(
                             StatusBadge(item.status)
                         }
                         Text(item.relativePath, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val priorityNote = if (item.priorityOrder > 0L && !item.isSkipped) " • Prioritized" else ""
                         Text(
-                            "${Formatting.formatBytes(item.sizeBytes)} • Retries: ${item.retryCount}",
+                            "${Formatting.formatBytes(item.sizeBytes)} • Retries: ${item.retryCount}$priorityNote",
                             style = MaterialTheme.typography.labelMedium,
                         )
                         item.lastErrorMessage?.let { err ->
                             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
-                        if (item.status == UploadStatus.FAILED) {
-                            FilledTonalButton(onClick = { onRetrySingle(item.id) }) {
-                                Text("Re-queue Item")
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (item.isSkipped) {
+                                FilledTonalButton(onClick = { onRestore(item.id) }) {
+                                    Text("Restore to Queue")
+                                }
+                            } else {
+                                if (item.status == UploadStatus.PENDING && !state.isRunning) {
+                                    FilledTonalButton(onClick = { onPrioritize(item.id) }) {
+                                        Text("Upload Next")
+                                    }
+                                    OutlinedButton(onClick = { onSkip(item.id) }) {
+                                        Text("Skip")
+                                    }
+                                }
+                                if (item.status == UploadStatus.FAILED) {
+                                    FilledTonalButton(onClick = { onRetrySingle(item.id) }) {
+                                        Text("Re-queue Item")
+                                    }
+                                }
                             }
                         }
                     }

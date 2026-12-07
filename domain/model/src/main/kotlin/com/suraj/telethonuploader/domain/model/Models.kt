@@ -24,6 +24,8 @@ data class UploadItem(
     val lastErrorCode: String? = null,
     val lastErrorMessage: String? = null,
     val sourceMissing: Boolean = false,
+    val isSkipped: Boolean = false,
+    val priorityOrder: Long = 0L,
     val createdAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
     val uploadedAtMs: Long? = null,
@@ -43,6 +45,8 @@ data class ScanRoot(
     val lastScannedAtMs: Long?,
     val lastFileCount: Int,
     val isActive: Boolean,
+    val targetChannelId: Long? = null,
+    val targetChannelLabel: String? = null,
 )
 
 data class QueueSummary(
@@ -151,6 +155,20 @@ enum class ThemeMode {
     DARK,
 }
 
+enum class QueueSortOrder(val label: String) {
+    DEFAULT_OLDEST_FIRST("Oldest First"),
+    NEWEST_FIRST("Newest First"),
+    NAME_ASC("Name A–Z"),
+    SIZE_ASC("Smallest First"),
+    SIZE_DESC("Largest First"),
+}
+
+enum class CaptionStyle(val label: String) {
+    FILENAME_AND_MARKER("Filename + Marker"),
+    FILENAME_SUBFOLDER_TAGS("Filename + Folder #Tags"),
+    MARKER_ONLY("Marker Only"),
+}
+
 data class UploadSettings(
     val maxRetries: Int = 5,
     val baseRetryDelayMs: Long = 2_000L,
@@ -167,6 +185,8 @@ data class UploadSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val floodWaitMaxSeconds: Long = 3_600L,
     val deleteSourceAfterUpload: Boolean = false,
+    val queueSortOrder: QueueSortOrder = QueueSortOrder.DEFAULT_OLDEST_FIRST,
+    val captionStyle: CaptionStyle = CaptionStyle.FILENAME_AND_MARKER,
 )
 
 data class SourceDeleteSummary(
@@ -225,6 +245,8 @@ data class UploadProgressSnapshot(
     val nextStagingFileName: String? = null,
     val nextStagingBytes: Long = 0L,
     val nextStagingTotalBytes: Long = 0L,
+    val remainingQueueBytes: Long = 0L,
+    val totalQueueEtaSeconds: Long? = null,
 ) {
     val currentFraction: Float
         get() = if (currentTotalBytes <= 0L) 0f else (currentBytesTransferred.toDouble() / currentTotalBytes.toDouble()).toFloat().coerceIn(0f, 1f)

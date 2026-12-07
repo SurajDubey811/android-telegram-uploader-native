@@ -8,10 +8,12 @@ import com.suraj.telethonuploader.core.storage.DeviceStorageStats
 import com.suraj.telethonuploader.data.repository.LogRepository
 import com.suraj.telethonuploader.data.repository.SettingsRepository
 import com.suraj.telethonuploader.data.repository.UploadRepository
+import com.suraj.telethonuploader.domain.model.CaptionStyle
 import com.suraj.telethonuploader.domain.model.PhoneStorageStatus
 import com.suraj.telethonuploader.domain.model.ThemeMode
 import com.suraj.telethonuploader.domain.model.UploadSettings
 import com.suraj.telethonuploader.domain.model.UploadStatus
+import com.suraj.telethonuploader.domain.usecase.UploadServiceController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,6 +42,7 @@ class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val uploadRepository: UploadRepository,
     private val logRepository: LogRepository,
+    private val serviceController: UploadServiceController,
 ) : ViewModel() {
 
     private val feedbackFlow = MutableStateFlow<String?>(null)
@@ -94,11 +97,19 @@ class SettingsViewModel @Inject constructor(
     fun setThemeMode(mode: ThemeMode) = update { it.copy(themeMode = mode) }
     fun setWifiOnly(enabled: Boolean) = update { it.copy(wifiOnly = enabled) }
     fun setRequireCharging(enabled: Boolean) = update { it.copy(requireCharging = enabled) }
-    fun setAutoResume(enabled: Boolean) = update { it.copy(autoResumeOnNetworkRecovery = enabled) }
+    fun setAutoResume(enabled: Boolean) {
+        update { it.copy(autoResumeOnNetworkRecovery = enabled) }
+        if (!enabled) {
+            serviceController.cancelScheduledRecovery()
+        }
+    }
     fun setDedupByHash(enabled: Boolean) = update { it.copy(deduplicateByContentHash = enabled) }
     fun setMaxRetries(retries: Int) = update { it.copy(maxRetries = retries) }
     fun setPremiumOverride(overrideValue: Boolean?) = update { it.copy(forcePremiumOverride = overrideValue) }
     fun setDeleteSourceAfterUpload(enabled: Boolean) = update { it.copy(deleteSourceAfterUpload = enabled) }
+    fun setMaxStagingCapBytes(bytes: Long) = update { it.copy(maxStagingCapBytes = bytes) }
+    fun setFloodWaitMaxSeconds(seconds: Long) = update { it.copy(floodWaitMaxSeconds = seconds) }
+    fun setCaptionStyle(style: CaptionStyle) = update { it.copy(captionStyle = style) }
 
     fun refreshStorageStatus() {
         viewModelScope.launch {

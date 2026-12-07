@@ -181,6 +181,30 @@ class UploadRepositoryIntegrationTest {
         val secondSummary = repository.deleteUploadedSourceFiles(activeFolderOnly = true)
         assertEquals(0, secondSummary.deletedCount)
     }
+
+    @Test
+    fun switchActiveFolderAndPerFolderTargetChannelPreserveHistoryAndChannelOverride() = runTest {
+        settingsStorage.updateSettings {
+            it.copy(selectedChannelId = -100123L, selectedChannelTitle = "Default Chan")
+        }
+
+        repository.scanFolder("content://tree/folderA")
+        repository.setFolderTargetChannel(
+            "content://tree/folderA",
+            TargetChannel(-100555L, "Custom A", "custom_a", true, true),
+        )
+        repository.scanFolder("content://tree/folderB")
+
+        val rootsAfterB = repository.scanRoots.first()
+        assertEquals("content://tree/folderB", rootsAfterB.first { it.isActive }.treeUri)
+
+        // 1-tap switch back to Folder A and verify custom channel survived re-scan
+        repository.switchActiveFolder("content://tree/folderA")
+        val activeA = repository.scanRoots.first().first { it.isActive }
+        assertEquals("content://tree/folderA", activeA.treeUri)
+        assertEquals(-100555L, activeA.targetChannelId)
+        assertEquals("@custom_a (Custom A)", activeA.targetChannelLabel)
+    }
 }
 
 private class StubSafReader : SafTreeReader {
@@ -262,5 +286,8 @@ private class StubTelegramGateway : TelegramGateway {
         width: Int,
         height: Int,
         onUploadProgress: (Long, Long) -> Unit,
+        thumbnailPath: String?,
+        thumbnailWidth: Int,
+        thumbnailHeight: Int,
     ): TelegramSendResult = TelegramSendResult(333L, caption)
 }

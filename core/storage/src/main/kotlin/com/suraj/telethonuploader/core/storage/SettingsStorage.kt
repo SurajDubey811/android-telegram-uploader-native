@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.suraj.telethonuploader.domain.model.CaptionStyle
+import com.suraj.telethonuploader.domain.model.QueueSortOrder
 import com.suraj.telethonuploader.domain.model.ThemeMode
 import com.suraj.telethonuploader.domain.model.UploadSettings
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -48,6 +50,12 @@ class SettingsStorage @Inject constructor(
             }.getOrDefault(ThemeMode.SYSTEM),
             floodWaitMaxSeconds = prefs[KEY_FLOOD_WAIT_MAX_SECONDS] ?: 3_600L,
             deleteSourceAfterUpload = prefs[KEY_DELETE_SOURCE_AFTER_UPLOAD] ?: false,
+            queueSortOrder = runCatching {
+                QueueSortOrder.valueOf(prefs[KEY_QUEUE_SORT_ORDER] ?: QueueSortOrder.DEFAULT_OLDEST_FIRST.name)
+            }.getOrDefault(QueueSortOrder.DEFAULT_OLDEST_FIRST),
+            captionStyle = runCatching {
+                CaptionStyle.valueOf(prefs[KEY_CAPTION_STYLE] ?: CaptionStyle.FILENAME_AND_MARKER.name)
+            }.getOrDefault(CaptionStyle.FILENAME_AND_MARKER),
         )
     }
 
@@ -84,6 +92,8 @@ class SettingsStorage @Inject constructor(
             prefs[KEY_THEME_MODE] = next.themeMode.name
             prefs[KEY_FLOOD_WAIT_MAX_SECONDS] = next.floodWaitMaxSeconds.coerceIn(60L, 86_400L)
             prefs[KEY_DELETE_SOURCE_AFTER_UPLOAD] = next.deleteSourceAfterUpload
+            prefs[KEY_QUEUE_SORT_ORDER] = next.queueSortOrder.name
+            prefs[KEY_CAPTION_STYLE] = next.captionStyle.name
         }
     }
 
@@ -103,5 +113,7 @@ class SettingsStorage @Inject constructor(
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         private val KEY_FLOOD_WAIT_MAX_SECONDS = longPreferencesKey("flood_wait_max_seconds")
         private val KEY_DELETE_SOURCE_AFTER_UPLOAD = booleanPreferencesKey("delete_source_after_upload")
+        private val KEY_QUEUE_SORT_ORDER = stringPreferencesKey("queue_sort_order")
+        private val KEY_CAPTION_STYLE = stringPreferencesKey("caption_style")
     }
 }

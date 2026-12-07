@@ -27,6 +27,8 @@ data class DashboardUiState(
     val networkState: NetworkState = NetworkState(),
     val authState: TelegramAuthState = TelegramAuthState.Unconfigured,
     val settings: UploadSettings = UploadSettings(),
+    val activeFolderChannelTitle: String? = null,
+    val activeFolderChannelId: Long? = null,
     val recentActivity: List<RecentActivityEntry> = emptyList(),
     val snackbarMessage: String? = null,
 )
@@ -55,15 +57,23 @@ class DashboardViewModel @Inject constructor(
             settingsRepository.settingsFlow,
             uploadRepository.recentEvents,
             uploadRepository.allItems,
+            uploadRepository.scanRoots,
             snackbarFlow,
-        ) { settings, events, allItems, snack ->
+        ) { settings, events, allItems, roots, snack ->
             val namesById = allItems.associate { it.id to it.fileName }
             val aggregated = RecentActivityAggregator.aggregate(
                 events = events,
                 itemNamesById = namesById,
                 limit = 15,
             )
-            Triple(settings, aggregated, snack)
+            val activeRoot = roots.firstOrNull { it.isActive } ?: roots.firstOrNull()
+            DashboardRightSlice(
+                settings = settings,
+                activeChannelId = activeRoot?.targetChannelId ?: settings.selectedChannelId,
+                activeChannelTitle = activeRoot?.targetChannelLabel ?: settings.selectedChannelTitle,
+                recentActivity = aggregated,
+                snackbarMessage = snack,
+            )
         },
     ) { left, right ->
         DashboardUiState(
@@ -71,9 +81,11 @@ class DashboardViewModel @Inject constructor(
             progress = left.second,
             networkState = left.third,
             authState = left.fourth,
-            settings = right.first,
-            recentActivity = right.second,
-            snackbarMessage = right.third,
+            settings = right.settings,
+            activeFolderChannelId = right.activeChannelId,
+            activeFolderChannelTitle = right.activeChannelTitle,
+            recentActivity = right.recentActivity,
+            snackbarMessage = right.snackbarMessage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -108,6 +120,14 @@ class DashboardViewModel @Inject constructor(
         snackbarFlow.value = null
     }
 }
+
+private data class DashboardRightSlice(
+    val settings: UploadSettings,
+    val activeChannelId: Long?,
+    val activeChannelTitle: String?,
+    val recentActivity: List<RecentActivityEntry>,
+    val snackbarMessage: String?,
+)
 
 private data class Quadruple<A, B, C, D>(
     val first: A,

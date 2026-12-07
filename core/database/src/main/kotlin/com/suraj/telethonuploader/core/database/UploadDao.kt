@@ -24,7 +24,7 @@ interface UploadDao {
         SELECT
             COUNT(*) AS totalDiscovered,
             COALESCE(SUM(CASE WHEN status = 'UPLOADED' THEN 1 ELSE 0 END), 0) AS uploadedCount,
-            COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0) AS pendingCount,
+            COALESCE(SUM(CASE WHEN status = 'PENDING' AND is_skipped = 0 THEN 1 ELSE 0 END), 0) AS pendingCount,
             COALESCE(SUM(CASE WHEN status = 'DOWNLOADING' THEN 1 ELSE 0 END), 0) AS downloadingCount,
             COALESCE(SUM(CASE WHEN status = 'UPLOADING' THEN 1 ELSE 0 END), 0) AS uploadingCount,
             COALESCE(SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END), 0) AS failedCount,
@@ -97,12 +97,14 @@ interface UploadDao {
         SELECT * FROM upload_items
         WHERE status IN (:statuses)
           AND source_missing = 0
+          AND is_skipped = 0
           AND (
               NOT EXISTS (SELECT 1 FROM scan_roots WHERE is_active = 1)
               OR tree_uri IN (SELECT tree_uri FROM scan_roots WHERE is_active = 1)
           )
         ORDER BY
             CASE WHEN status = 'AMBIGUOUS' THEN 0 ELSE 1 END,
+            priority_order DESC,
             created_at_ms ASC,
             id ASC
         """
@@ -175,6 +177,33 @@ interface UploadDao {
 
     @Query("UPDATE scan_roots SET is_active = 0 WHERE tree_uri != :activeTreeUri")
     suspend fun deactivateOtherScanRoots(activeTreeUri: String)
+
+    @Query("UPDATE scan_roots SET is_active = 1 WHERE tree_uri = :treeUri")
+    suspend fun setScanRootActive(treeUri: String)
+
+    @Query("SELECT * FROM scan_roots WHERE is_active = 1 LIMIT 1")
+    suspend fun getActiveScanRoot(): ScanRootEntity?
+
+    @Query("SELECT * FROM scan_roots WHERE tree_uri = :treeUri LIMIT 1")
+    suspend fun getScanRoot(treeUri: String): ScanRootEntity?
+
+    @Query("UPDATE scan_roots SET target_channel_id = :channelId, target_channel_label = :channelLabel WHERE tree_uri = :treeUri")
+    suspend fun updateScanRootChannel(treeUri: String, channelId: Long?, channelLabel: String?)
+
+    @Transaction
+    suspend fun activateScanRoot(treeUri: String) {
+        deactivateOtherScanRoots(treeUri)
+        setScanRootActive(treeUri)
+    }
+
+    @Query("UPDATE upload_items SET is_skipped = :skipped, updated_at_ms = :nowMs WHERE id = :id")
+    suspend fun setSkipped(id: Long, skipped: Boolean, nowMs: Long)
+
+    @Query("UPDATE upload_items SET priority_order = :priorityOrder, is_skipped = 0, updated_at_ms = :nowMs WHERE id = :id")
+    suspend fun prioritizeItem(id: Long, priorityOrder: Long, nowMs: Long)
+
+    @Query("SELECT COALESCE(MAX(priority_order), 0) FROM upload_items")
+    suspend fun maxPriorityOrder(): Long
 
     @Query("UPDATE upload_items SET source_missing = :missing, updated_at_ms = :nowMs WHERE id = :id")
     suspend fun setSourceMissing(id: Long, missing: Boolean, nowMs: Long)

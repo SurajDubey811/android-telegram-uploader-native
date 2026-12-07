@@ -1,0 +1,343 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "f7b9ac1ad43ebbc4603fa7f6bb7cad35",
+    "entities": [
+      {
+        "tableName": "upload_items",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `tree_uri` TEXT NOT NULL, `document_uri` TEXT NOT NULL, `relative_path` TEXT NOT NULL, `file_name` TEXT NOT NULL, `mime_type` TEXT NOT NULL, `size_bytes` INTEGER NOT NULL, `last_modified_ms` INTEGER NOT NULL, `metadata_fingerprint` TEXT NOT NULL, `content_hash` TEXT, `upload_marker` TEXT NOT NULL, `status` TEXT NOT NULL, `staged_file_path` TEXT, `temp_cleaned` INTEGER NOT NULL, `retry_count` INTEGER NOT NULL, `next_retry_at_ms` INTEGER, `target_channel_id` INTEGER, `target_channel_label` TEXT, `telegram_message_id` INTEGER, `caption_sent` TEXT, `last_error_code` TEXT, `last_error_message` TEXT, `source_missing` INTEGER NOT NULL, `is_skipped` INTEGER NOT NULL, `priority_order` INTEGER NOT NULL, `created_at_ms` INTEGER NOT NULL, `updated_at_ms` INTEGER NOT NULL, `uploaded_at_ms` INTEGER)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "treeUri",
+            "columnName": "tree_uri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "documentUri",
+            "columnName": "document_uri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "relativePath",
+            "columnName": "relative_path",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "fileName",
+            "columnName": "file_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mimeType",
+            "columnName": "mime_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "sizeBytes",
+            "columnName": "size_bytes",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastModifiedMs",
+            "columnName": "last_modified_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metadataFingerprint",
+            "columnName": "metadata_fingerprint",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "contentHash",
+            "columnName": "content_hash",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "uploadMarker",
+            "columnName": "upload_marker",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stagedFilePath",
+            "columnName": "staged_file_path",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "tempCleaned",
+            "columnName": "temp_cleaned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "retryCount",
+            "columnName": "retry_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nextRetryAtMs",
+            "columnName": "next_retry_at_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "targetChannelId",
+            "columnName": "target_channel_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "targetChannelLabel",
+            "columnName": "target_channel_label",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "telegramMessageId",
+            "columnName": "telegram_message_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "captionSent",
+            "columnName": "caption_sent",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastErrorCode",
+            "columnName": "last_error_code",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastErrorMessage",
+            "columnName": "last_error_message",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "sourceMissing",
+            "columnName": "source_missing",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isSkipped",
+            "columnName": "is_skipped",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "priorityOrder",
+            "columnName": "priority_order",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "created_at_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updated_at_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uploadedAtMs",
+            "columnName": "uploaded_at_ms",
+            "affinity": "INTEGER"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_upload_items_metadata_fingerprint",
+            "unique": true,
+            "columnNames": [
+              "metadata_fingerprint"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_upload_items_metadata_fingerprint` ON `${TABLE_NAME}` (`metadata_fingerprint`)"
+          },
+          {
+            "name": "index_upload_items_status",
+            "unique": false,
+            "columnNames": [
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_upload_items_status` ON `${TABLE_NAME}` (`status`)"
+          },
+          {
+            "name": "index_upload_items_content_hash",
+            "unique": false,
+            "columnNames": [
+              "content_hash"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_upload_items_content_hash` ON `${TABLE_NAME}` (`content_hash`)"
+          },
+          {
+            "name": "index_upload_items_upload_marker",
+            "unique": false,
+            "columnNames": [
+              "upload_marker"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_upload_items_upload_marker` ON `${TABLE_NAME}` (`upload_marker`)"
+          },
+          {
+            "name": "index_upload_items_tree_uri_relative_path",
+            "unique": false,
+            "columnNames": [
+              "tree_uri",
+              "relative_path"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_upload_items_tree_uri_relative_path` ON `${TABLE_NAME}` (`tree_uri`, `relative_path`)"
+          }
+        ]
+      },
+      {
+        "tableName": "upload_activity_events",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `upload_item_id` INTEGER, `event_type` TEXT NOT NULL, `message` TEXT NOT NULL, `created_at_ms` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uploadItemId",
+            "columnName": "upload_item_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "eventType",
+            "columnName": "event_type",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "created_at_ms",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_upload_activity_events_upload_item_id",
+            "unique": false,
+            "columnNames": [
+              "upload_item_id"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_upload_activity_events_upload_item_id` ON `${TABLE_NAME}` (`upload_item_id`)"
+          },
+          {
+            "name": "index_upload_activity_events_created_at_ms",
+            "unique": false,
+            "columnNames": [
+              "created_at_ms"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_upload_activity_events_created_at_ms` ON `${TABLE_NAME}` (`created_at_ms`)"
+          }
+        ]
+      },
+      {
+        "tableName": "scan_roots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`tree_uri` TEXT NOT NULL, `display_name` TEXT NOT NULL, `last_scanned_at_ms` INTEGER, `last_file_count` INTEGER NOT NULL, `is_active` INTEGER NOT NULL, `target_channel_id` INTEGER, `target_channel_label` TEXT, PRIMARY KEY(`tree_uri`))",
+        "fields": [
+          {
+            "fieldPath": "treeUri",
+            "columnName": "tree_uri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "displayName",
+            "columnName": "display_name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastScannedAtMs",
+            "columnName": "last_scanned_at_ms",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastFileCount",
+            "columnName": "last_file_count",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isActive",
+            "columnName": "is_active",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetChannelId",
+            "columnName": "target_channel_id",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "targetChannelLabel",
+            "columnName": "target_channel_label",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "tree_uri"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'f7b9ac1ad43ebbc4603fa7f6bb7cad35')"
+    ]
+  }
+}

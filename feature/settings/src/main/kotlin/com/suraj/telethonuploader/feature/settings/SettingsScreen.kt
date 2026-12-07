@@ -1,8 +1,11 @@
 package com.suraj.telethonuploader.feature.settings
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +47,7 @@ import com.suraj.telethonuploader.core.ui.ConfirmationDialog
 import com.suraj.telethonuploader.core.ui.KeyValueRow
 import com.suraj.telethonuploader.core.ui.SectionCard
 import com.suraj.telethonuploader.core.ui.StatMetricTile
+import com.suraj.telethonuploader.domain.model.CaptionStyle
 import com.suraj.telethonuploader.domain.model.ThemeMode
 import kotlin.math.roundToInt
 
@@ -62,6 +66,9 @@ fun SettingsRoute(
         onMaxRetriesChanged = viewModel::setMaxRetries,
         onPremiumOverrideChanged = viewModel::setPremiumOverride,
         onDeleteSourceAfterUploadChanged = viewModel::setDeleteSourceAfterUpload,
+        onMaxStagingCapChanged = viewModel::setMaxStagingCapBytes,
+        onFloodWaitMaxChanged = viewModel::setFloodWaitMaxSeconds,
+        onCaptionStyleChanged = viewModel::setCaptionStyle,
         onDeleteUploadedFiles = viewModel::deleteAllUploadedSourceFiles,
         onRefreshStorage = viewModel::refreshStorageStatus,
         onRunSafeCleanup = viewModel::runSafeCleanup,
@@ -81,6 +88,9 @@ fun SettingsScreen(
     onMaxRetriesChanged: (Int) -> Unit,
     onPremiumOverrideChanged: (Boolean?) -> Unit,
     onDeleteSourceAfterUploadChanged: (Boolean) -> Unit,
+    onMaxStagingCapChanged: (Long) -> Unit = {},
+    onFloodWaitMaxChanged: (Long) -> Unit = {},
+    onCaptionStyleChanged: (CaptionStyle) -> Unit = {},
     onDeleteUploadedFiles: () -> Unit,
     onRefreshStorage: () -> Unit = {},
     onRunSafeCleanup: () -> Unit,
@@ -185,6 +195,63 @@ fun SettingsScreen(
                         onClick = { onPremiumOverrideChanged(true) },
                         label = { Text("4 GB Premium") },
                     )
+                }
+
+                Text("Staging Cache Cap", style = MaterialTheme.typography.bodyMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2L, 4L, 8L, 12L).forEach { gb ->
+                        val bytes = gb * 1024L * 1024L * 1024L
+                        FilterChip(
+                            selected = state.settings.maxStagingCapBytes == bytes,
+                            onClick = { onMaxStagingCapChanged(bytes) },
+                            label = { Text("$gb GB") },
+                        )
+                    }
+                }
+
+                Text("Max Auto-Sleep on Telegram FloodWait", style = MaterialTheme.typography.bodyMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(300L to "5 min", 900L to "15 min", 3_600L to "60 min").forEach { (sec, label) ->
+                        FilterChip(
+                            selected = state.settings.floodWaitMaxSeconds == sec,
+                            onClick = { onFloodWaitMaxChanged(sec) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+
+                Text("Telegram Caption Format", style = MaterialTheme.typography.bodyMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CaptionStyle.entries.forEach { style ->
+                        FilterChip(
+                            selected = state.settings.captionStyle == style,
+                            onClick = { onCaptionStyleChanged(style) },
+                            label = { Text(style.label) },
+                        )
+                    }
+                }
+
+                val powerManager = context.getSystemService(PowerManager::class.java)
+                val ignoringBatteryOpt = runCatching {
+                    powerManager?.isIgnoringBatteryOptimizations(context.packageName) == true
+                }.getOrDefault(false)
+                KeyValueRow(
+                    "Background Battery",
+                    if (ignoringBatteryOpt) "Unrestricted" else "Optimized (may throttle long uploads)",
+                )
+                if (!ignoringBatteryOpt) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        },
+                    ) {
+                        Text("Open Battery Optimization Settings")
+                    }
                 }
             }
         }

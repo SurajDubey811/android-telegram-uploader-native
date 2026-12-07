@@ -3,6 +3,7 @@ package com.suraj.telethonuploader.domain.upload
 import com.suraj.telethonuploader.core.common.Clock
 import com.suraj.telethonuploader.core.common.RedactingLogger
 import com.suraj.telethonuploader.domain.model.EnginePhase
+import com.suraj.telethonuploader.domain.model.QueueSortOrder
 import com.suraj.telethonuploader.domain.model.ReconciliationDecision
 import com.suraj.telethonuploader.domain.model.ReconciliationOutcome
 import com.suraj.telethonuploader.domain.model.TelegramAuthState
@@ -27,6 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.max
@@ -43,6 +45,7 @@ data class EngineRunSummary(
     val failedCount: Int = 0,
     val ambiguousCount: Int = 0,
     val pausedByUser: Boolean = false,
+    val pausedForNetwork: Boolean = false,
     val stoppedByUser: Boolean = false,
     val failureReason: String? = null,
 )
@@ -130,6 +133,7 @@ class SequentialUploadEngine @Inject constructor(
         var failed = 0
         var ambiguous = 0
         var pausedByUser = false
+        var pausedForNetwork = false
         var stoppedByUser = false
 
         try {
@@ -161,10 +165,12 @@ class SequentialUploadEngine @Inject constructor(
                     statusMessage = msg,
                     lastError = msg,
                 )
-                return EngineRunSummary(failureReason = msg)
+                return EngineRunSummary(pausedForNetwork = true, failureReason = msg)
             }
 
-            val channelId = settings.selectedChannelId
+            val activeRoot = store.getActiveScanRoot()
+            val channelId = activeRoot?.targetChannelId ?: settings.selectedChannelId
+            val channelLabel = activeRoot?.targetChannelLabel ?: settings.selectedChannelTitle
             if (channelId == null) {
                 val msg = "No target Telegram channel configured."
                 _progress.value = UploadProgressSnapshot(
@@ -173,7 +179,7 @@ class SequentialUploadEngine @Inject constructor(
                     statusMessage = msg,
                     lastError = msg,
                 )
-                return EngineRunSummary(failureReason = msg)
+                return EngineRunSummary(pausedForNetwork = true, failureReason = msg)
             }
 
             telegram.initializeIfConfigured()
@@ -186,7 +192,7 @@ class SequentialUploadEngine @Inject constructor(
                     statusMessage = msg,
                     lastError = msg,
                 )
-                return EngineRunSummary(failureReason = msg)
+                return EngineRunSummary(pausedForNetwork = true, failureReason = msg)
             }
 
             val perm = telegram.checkChannelPermission(channelId)
@@ -199,12 +205,14 @@ class SequentialUploadEngine @Inject constructor(
                     statusMessage = msg,
                     lastError = msg,
                 )
-                return EngineRunSummary(failureReason = msg)
+                return EngineRunSummary(pausedForNetwork = true, failureReason = msg)
             }
 
             val isPremium = settings.forcePremiumOverride ?: account.isPremium
             val maxAllowedBytes = TelegramLimits.maxUploadBytes(isPremium)
-            val candidates = store.listRunCandidates(includeFailed = options.includeFailed)
+            val rawCandidates = store.listRunCandidates(includeFailed = options.includeFailed)
+            val candidates = sortCandidates(rawCandidates, settings.queueSortOrder)
+            val remainingQueueBytesCounter = AtomicLong(candidates.sumOf { it.sizeBytes.coerceAtLeast(0L) })
 
             if (candidates.isEmpty()) {
                 _progress.value = UploadProgressSnapshot(
@@ -266,7 +274,7 @@ class SequentialUploadEngine @Inject constructor(
                             val item = store.getById(candidate.id) ?: continue
                             if (item.status == UploadStatus.UPLOADED) continue
                             if (item.status == UploadStatus.AMBIGUOUS) {
-                                stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.AMBIGUOUS))
+                                stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.AMBIGUOUS, item.sizeBytes))
                                 continue
                             }
 
@@ -279,7 +287,7 @@ class SequentialUploadEngine @Inject constructor(
                                 }
                                 store.markFailed(item.id, "PERMANENT_FILE_TOO_LARGE", reason, incrementRetry = false)
                                 store.recordActivity(item.id, "FAILED", "${item.fileName}: $reason")
-                                stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.FAILED))
+                                stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.FAILED, item.sizeBytes))
                                 continue
                             }
 
@@ -325,7 +333,7 @@ class SequentialUploadEngine @Inject constructor(
                                     withContext(NonCancellable) {
                                         releaseDisk(item.id)
                                     }
-                                    stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.FAILED))
+                                    stageChannel.send(PipelineItem.Outcome(index, ItemOutcome.FAILED, item.sizeBytes))
                                 }
                                 StageAttemptOutcome.Stopped -> {
                                     withContext(NonCancellable) {
@@ -371,7 +379,7 @@ class SequentialUploadEngine @Inject constructor(
                                     releaseDisk(pipelineItem.item.id)
                                 }
                             }
-                            pausedByUser = true
+                            pausedForNetwork = true
                             synchronized(progressLock) {
                                 _progress.value = _progress.value.copy(
                                     statusMessage = "Network constraint unmet; stopping safely."
@@ -381,7 +389,10 @@ class SequentialUploadEngine @Inject constructor(
                         }
 
                         val outcome = when (pipelineItem) {
-                            is PipelineItem.Outcome -> pipelineItem.outcome
+                            is PipelineItem.Outcome -> {
+                                remainingQueueBytesCounter.addAndGet(-pipelineItem.sizeBytes.coerceAtLeast(0L))
+                                pipelineItem.outcome
+                            }
                             is PipelineItem.Ready -> {
                                 val itemJob = Job(kotlin.coroutines.coroutineContext[Job])
                                 activeExecutionJob = itemJob
@@ -394,9 +405,10 @@ class SequentialUploadEngine @Inject constructor(
                                             index = pipelineItem.index,
                                             total = candidates.size,
                                             channelId = channelId,
-                                            channelLabel = settings.selectedChannelTitle,
+                                            channelLabel = channelLabel,
                                             retryPolicy = retryPolicy,
                                             settings = settings,
+                                            remainingQueueBytesCounter = remainingQueueBytesCounter,
                                         )
                                     }
                                 } catch (cancel: CancellationException) {
@@ -404,6 +416,7 @@ class SequentialUploadEngine @Inject constructor(
                                 } finally {
                                     activeExecutionJob = null
                                     itemJob.cancel()
+                                    remainingQueueBytesCounter.addAndGet(-pipelineItem.item.sizeBytes.coerceAtLeast(0L))
                                     withContext(NonCancellable) {
                                         clearForegroundItem(pipelineItem.item.id, total = candidates.size, maxRetries = retryPolicy.maxRetries)
                                         releaseDisk(pipelineItem.item.id)
@@ -435,7 +448,7 @@ class SequentialUploadEngine @Inject constructor(
                             break
                         }
                         if (!canTransferNow()) {
-                            pausedByUser = true
+                            pausedForNetwork = true
                             stagerJob.cancel(CancellationException("Network constraint unmet"))
                             synchronized(progressLock) {
                                 _progress.value = _progress.value.copy(
@@ -464,10 +477,11 @@ class SequentialUploadEngine @Inject constructor(
 
             val finalPhase = when {
                 stoppedByUser -> EnginePhase.IDLE
-                pausedByUser -> EnginePhase.PAUSED
+                pausedByUser || pausedForNetwork -> EnginePhase.PAUSED
                 else -> EnginePhase.COMPLETED
             }
             val summaryText = when {
+                pausedForNetwork -> "Paused for network constraints after $uploaded upload(s)"
                 pausedByUser -> "Paused cleanly after $uploaded upload(s)"
                 stoppedByUser -> "Stopped safely ($uploaded uploaded, $ambiguous ambiguous)"
                 else -> "Completed ($uploaded uploaded, $dedupSkipped deduped, $failed failed, $ambiguous ambiguous)"
@@ -487,6 +501,7 @@ class SequentialUploadEngine @Inject constructor(
                 failedCount = failed,
                 ambiguousCount = ambiguous,
                 pausedByUser = pausedByUser,
+                pausedForNetwork = pausedForNetwork,
                 stoppedByUser = stoppedByUser,
             )
         } finally {
@@ -518,6 +533,7 @@ class SequentialUploadEngine @Inject constructor(
         data class Outcome(
             val index: Int,
             val outcome: ItemOutcome,
+            val sizeBytes: Long = 0L,
         ) : PipelineItem
     }
 
@@ -718,6 +734,27 @@ class SequentialUploadEngine @Inject constructor(
         }
     }
 
+    private fun sortCandidates(items: List<UploadItem>, sortOrder: QueueSortOrder): List<UploadItem> {
+        val comparator = when (sortOrder) {
+            QueueSortOrder.DEFAULT_OLDEST_FIRST -> compareByDescending<UploadItem> { it.priorityOrder }
+                .thenBy { it.createdAtMs }
+                .thenBy { it.id }
+            QueueSortOrder.NEWEST_FIRST -> compareByDescending<UploadItem> { it.priorityOrder }
+                .thenByDescending { it.createdAtMs }
+                .thenByDescending { it.id }
+            QueueSortOrder.NAME_ASC -> compareByDescending<UploadItem> { it.priorityOrder }
+                .thenBy { it.fileName.lowercase() }
+                .thenBy { it.id }
+            QueueSortOrder.SIZE_ASC -> compareByDescending<UploadItem> { it.priorityOrder }
+                .thenBy { it.sizeBytes }
+                .thenBy { it.id }
+            QueueSortOrder.SIZE_DESC -> compareByDescending<UploadItem> { it.priorityOrder }
+                .thenByDescending { it.sizeBytes }
+                .thenBy { it.id }
+        }
+        return items.sortedWith(comparator)
+    }
+
     private suspend fun processPreparedItem(
         item: UploadItem,
         verifiedStage: StagedMediaResult,
@@ -727,6 +764,7 @@ class SequentialUploadEngine @Inject constructor(
         channelLabel: String?,
         retryPolicy: BackoffRetryPolicy,
         settings: UploadSettings,
+        remainingQueueBytesCounter: AtomicLong,
     ): ItemOutcome {
 
         // Layer 2 Deduplication: Content hash match against previously UPLOADED item
@@ -802,7 +840,12 @@ class SequentialUploadEngine @Inject constructor(
         )
         store.recordActivity(item.id, "UPLOAD_START", "Uploading ${item.fileName} (${item.uploadMarker})")
 
-        val caption = CaptionMarkerFormatter.buildCaption(item.fileName, item.uploadMarker)
+        val caption = CaptionMarkerFormatter.buildCaption(
+            fileName = item.fileName,
+            uploadMarker = item.uploadMarker,
+            relativePath = item.relativePath,
+            captionStyle = settings.captionStyle,
+        )
         var floodWaitsUsed = 0
 
         while (true) {
@@ -838,16 +881,25 @@ class SequentialUploadEngine @Inject constructor(
                     durationSeconds = verifiedStage.durationSeconds,
                     width = verifiedStage.width,
                     height = verifiedStage.height,
+                    thumbnailPath = verifiedStage.thumbnailPath,
+                    thumbnailWidth = verifiedStage.thumbnailWidth,
+                    thumbnailHeight = verifiedStage.thumbnailHeight,
                     onUploadProgress = { uploadedBytes, totalBytes ->
                         val elapsedSec = max(0.25, (clock.nowMs() - sendStartMs) / 1000.0)
                         val speed = uploadedBytes / elapsedSec
-                        val eta = if (speed > 0.0) ((totalBytes - uploadedBytes) / speed).toLong().coerceAtLeast(0L) else null
+                        val currentRemaining = (totalBytes - uploadedBytes).coerceAtLeast(0L)
+                        val eta = if (speed > 0.0) (currentRemaining / speed).toLong().coerceAtLeast(0L) else null
+                        val otherRemaining = (remainingQueueBytesCounter.get() - item.sizeBytes).coerceAtLeast(0L)
+                        val totalQueueRemaining = otherRemaining + currentRemaining
+                        val totalQueueEta = if (speed > 0.0) (totalQueueRemaining / speed).toLong().coerceAtLeast(0L) else null
                         synchronized(progressLock) {
                             _progress.value = _progress.value.copy(
                                 currentBytesTransferred = uploadedBytes,
                                 currentTotalBytes = totalBytes,
                                 currentSpeedBytesPerSec = speed,
                                 etaSeconds = eta,
+                                remainingQueueBytes = totalQueueRemaining,
+                                totalQueueEtaSeconds = totalQueueEta,
                             )
                         }
                     },

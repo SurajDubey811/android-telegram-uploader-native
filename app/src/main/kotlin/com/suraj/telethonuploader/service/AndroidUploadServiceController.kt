@@ -42,16 +42,19 @@ class AndroidUploadServiceController @Inject constructor(
             logger.info(TAG, "Upload pipeline already running; ignoring duplicate start")
             return
         }
+        cancelScheduledRecovery()
         val intent = UploadForegroundService.startIntent(context, includeFailed)
         ContextCompat.startForegroundService(context, intent)
     }
 
     override fun pauseAfterCurrent() {
         uploadRepository.pauseAfterCurrent()
+        cancelScheduledRecovery()
     }
 
     override fun stopNow() {
         uploadRepository.stopNow()
+        cancelScheduledRecovery()
     }
 
     override fun scheduleRecoveryCheck() {
@@ -65,20 +68,24 @@ class AndroidUploadServiceController @Inject constructor(
                 .build()
 
             val request = OneTimeWorkRequestBuilder<RecoveryWorker>()
+                .setInitialDelay(15L, TimeUnit.SECONDS)
                 .setConstraints(constraints)
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
                 RecoveryWorker.UNIQUE_WORK_NAME,
-                ExistingWorkPolicy.KEEP,
+                ExistingWorkPolicy.REPLACE,
                 request,
             )
         }
     }
 
     override fun cancelScheduledRecovery() {
-        WorkManager.getInstance(context).cancelUniqueWork(RecoveryWorker.UNIQUE_WORK_NAME)
+        // Never cancel an already running upload; only cancel queued/blocked auto-resume work
+        if (!uploadRepository.isUploadRunning) {
+            WorkManager.getInstance(context).cancelUniqueWork(RecoveryWorker.UNIQUE_WORK_NAME)
+        }
     }
 
     companion object {

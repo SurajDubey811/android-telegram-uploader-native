@@ -69,6 +69,8 @@ class UploadStoreGatewayImpl @Inject constructor(
 ) : UploadStoreGateway {
     override suspend fun getById(id: Long): UploadItem? = dao.findById(id)?.toDomain()
 
+    override suspend fun getActiveScanRoot(): ScanRoot? = dao.getActiveScanRoot()?.toDomain()
+
     override suspend fun listRunCandidates(includeFailed: Boolean): List<UploadItem> {
         val statuses = if (includeFailed) {
             listOf(UploadStatus.PENDING, UploadStatus.FAILED)
@@ -302,6 +304,7 @@ class UploadRepository @Inject constructor(
                 }
             }
 
+            val existingRoot = dao.getScanRoot(treeUriString)
             dao.deactivateOtherScanRoots(treeUriString)
             dao.upsertScanRoot(
                 ScanRootEntity(
@@ -310,6 +313,8 @@ class UploadRepository @Inject constructor(
                     lastScannedAtMs = now,
                     lastFileCount = videos.size,
                     isActive = true,
+                    targetChannelId = existingRoot?.targetChannelId,
+                    targetChannelLabel = existingRoot?.targetChannelLabel,
                 )
             )
             storeGateway.recordActivity(
@@ -345,6 +350,8 @@ class UploadRepository @Inject constructor(
                     DryRunDisposition.SOURCE_MISSING to "Missing from source SAF folder"
                 item.sizeBytes <= 0L || item.sizeBytes > maxBytes ->
                     DryRunDisposition.OVERSIZED to "Exceeds limit (${item.sizeBytes} bytes > $maxBytes bytes)"
+                item.isSkipped ->
+                    DryRunDisposition.ALREADY_UPLOADED to "Skipped by user"
                 else ->
                     DryRunDisposition.WOULD_UPLOAD to "Queued (${item.status.name})"
             }
@@ -384,6 +391,32 @@ class UploadRepository @Inject constructor(
     suspend fun retrySingleFailedItem(id: Long) {
         dao.resetSingleFailedForRetry(id, clock.nowMs())
         storeGateway.recordActivity(id, "SCAN", "Re-queued FAILED upload #$id")
+    }
+
+    suspend fun switchActiveFolder(treeUriString: String): ScanSummary {
+        dao.activateScanRoot(treeUriString)
+        return scanFolder(treeUriString, takePermission = false)
+    }
+
+    suspend fun setFolderTargetChannel(treeUriString: String, channel: TargetChannel?) {
+        val label = channel?.let { ch ->
+            ch.username?.let { "@$it (${ch.title})" } ?: ch.title
+        }
+        dao.updateScanRootChannel(treeUriString, channel?.chatId, label)
+        storeGateway.recordActivity(
+            null,
+            "SCAN",
+            if (label != null) "Set folder target channel to $label" else "Reset folder to default target channel",
+        )
+    }
+
+    suspend fun setItemSkipped(id: Long, skipped: Boolean) {
+        dao.setSkipped(id, skipped, clock.nowMs())
+    }
+
+    suspend fun prioritizeQueueItem(id: Long) {
+        val nextPriority = (dao.maxPriorityOrder() + 1L).coerceAtLeast(1L)
+        dao.prioritizeItem(id, nextPriority, clock.nowMs())
     }
 
     suspend fun reconcileCheckTelegram(itemId: Long): ReconciliationOutcome {

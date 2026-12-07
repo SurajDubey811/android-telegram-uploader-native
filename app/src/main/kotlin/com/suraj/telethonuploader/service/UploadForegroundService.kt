@@ -18,15 +18,18 @@ import com.suraj.telethonuploader.TelethonUploaderApp
 import com.suraj.telethonuploader.core.common.AppDispatchers
 import com.suraj.telethonuploader.core.common.Formatting
 import com.suraj.telethonuploader.core.common.RedactingLogger
+import com.suraj.telethonuploader.data.repository.SettingsRepository
 import com.suraj.telethonuploader.data.repository.UploadRepository
 import com.suraj.telethonuploader.domain.model.EnginePhase
 import com.suraj.telethonuploader.domain.model.UploadProgressSnapshot
+import com.suraj.telethonuploader.domain.usecase.UploadServiceController
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
@@ -34,6 +37,12 @@ import javax.inject.Inject
 class UploadForegroundService : Service() {
     @Inject
     lateinit var uploadRepository: UploadRepository
+
+    @Inject
+    lateinit var settingsRepository: SettingsRepository
+
+    @Inject
+    lateinit var serviceController: UploadServiceController
 
     @Inject
     lateinit var dispatchers: AppDispatchers
@@ -122,8 +131,20 @@ class UploadForegroundService : Service() {
                 runCatching { wifiLock?.acquire() }
 
                 val summary = uploadRepository.runUploadPipeline(includeFailed = includeFailed)
+                val settings = runCatching { settingsRepository.currentSettings() }.getOrNull()
+                if (settings?.autoResumeOnNetworkRecovery == true) {
+                    val remainingPending = runCatching { uploadRepository.queueSummary.first().pendingCount }.getOrDefault(0)
+                    val interruptedByNetworkOrError = summary.pausedForNetwork ||
+                        (summary.failureReason != null && !summary.pausedByUser && !summary.stoppedByUser)
+                    if (remainingPending > 0 && interruptedByNetworkOrError) {
+                        serviceController.scheduleRecoveryCheck()
+                    } else if (remainingPending == 0 || summary.pausedByUser || summary.stoppedByUser) {
+                        serviceController.cancelScheduledRecovery()
+                    }
+                }
                 val summaryMsg = when {
                     summary.failureReason != null -> summary.failureReason!!
+                    summary.pausedForNetwork -> "Paused for network after ${summary.uploadedCount} upload(s)"
                     summary.pausedByUser -> "Paused after ${summary.uploadedCount} upload(s)"
                     summary.stoppedByUser -> "Stopped (${summary.uploadedCount} uploaded, ${summary.ambiguousCount} ambiguous)"
                     else -> "Done: ${summary.uploadedCount} uploaded, ${summary.dedupSkippedCount} deduped, ${summary.failedCount} failed, ${summary.ambiguousCount} ambiguous"

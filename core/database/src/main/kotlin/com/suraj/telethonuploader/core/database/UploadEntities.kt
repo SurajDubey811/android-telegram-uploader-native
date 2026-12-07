@@ -75,6 +75,10 @@ data class UploadItemEntity(
     val lastErrorMessage: String? = null,
     @ColumnInfo(name = "source_missing")
     val sourceMissing: Boolean = false,
+    @ColumnInfo(name = "is_skipped")
+    val isSkipped: Boolean = false,
+    @ColumnInfo(name = "priority_order")
+    val priorityOrder: Long = 0L,
     @ColumnInfo(name = "created_at_ms")
     val createdAtMs: Long,
     @ColumnInfo(name = "updated_at_ms")
@@ -116,6 +120,10 @@ data class ScanRootEntity(
     val lastFileCount: Int = 0,
     @ColumnInfo(name = "is_active")
     val isActive: Boolean = true,
+    @ColumnInfo(name = "target_channel_id")
+    val targetChannelId: Long? = null,
+    @ColumnInfo(name = "target_channel_label")
+    val targetChannelLabel: String? = null,
 )
 
 data class QueueSummaryTuple(
@@ -154,6 +162,8 @@ fun UploadItemEntity.toDomain(): UploadItem = UploadItem(
     lastErrorCode = lastErrorCode,
     lastErrorMessage = lastErrorMessage,
     sourceMissing = sourceMissing,
+    isSkipped = isSkipped,
+    priorityOrder = priorityOrder,
     createdAtMs = createdAtMs,
     updatedAtMs = updatedAtMs,
     uploadedAtMs = uploadedAtMs,
@@ -183,6 +193,8 @@ fun UploadItem.toEntity(): UploadItemEntity = UploadItemEntity(
     lastErrorCode = lastErrorCode,
     lastErrorMessage = lastErrorMessage,
     sourceMissing = sourceMissing,
+    isSkipped = isSkipped,
+    priorityOrder = priorityOrder,
     createdAtMs = createdAtMs,
     updatedAtMs = updatedAtMs,
     uploadedAtMs = uploadedAtMs,
@@ -202,6 +214,8 @@ fun ScanRootEntity.toDomain(): ScanRoot = ScanRoot(
     lastScannedAtMs = lastScannedAtMs,
     lastFileCount = lastFileCount,
     isActive = isActive,
+    targetChannelId = targetChannelId,
+    targetChannelLabel = targetChannelLabel,
 )
 
 fun QueueSummaryTuple.toDomain() = com.suraj.telethonuploader.domain.model.QueueSummary(

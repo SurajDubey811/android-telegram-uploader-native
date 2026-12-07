@@ -1,8 +1,10 @@
 package com.suraj.telethonuploader.data.media
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import com.suraj.telethonuploader.core.common.AppDispatchers
 import com.suraj.telethonuploader.core.common.RedactingLogger
 import com.suraj.telethonuploader.core.storage.AppDirectoryProvider
@@ -47,7 +49,10 @@ class StagingStorageManager @Inject constructor(
             onCopyProgress(item.sizeBytes, item.sizeBytes)
             val hash = item.contentHash?.takeIf { it.isNotBlank() }
                 ?: contentHasher.computeFastContentHash(existingCandidate)
-            val dims = videoMetadataReader.read(existingCandidate.absolutePath)
+            val dims = videoMetadataReader.read(
+                filePath = existingCandidate.absolutePath,
+                thumbnailOutFile = File(jobDir, "thumb.jpg"),
+            )
             logger.info(TAG, "Reusing verified staged file for item=${item.id} (${item.sizeBytes} bytes)")
             return@withContext StagedMediaResult(
                 stagedFilePath = existingCandidate.absolutePath,
@@ -57,6 +62,9 @@ class StagingStorageManager @Inject constructor(
                 width = dims.width,
                 height = dims.height,
                 reusedExisting = true,
+                thumbnailPath = dims.thumbnailPath,
+                thumbnailWidth = dims.thumbnailWidth,
+                thumbnailHeight = dims.thumbnailHeight,
             )
         }
 
@@ -115,7 +123,10 @@ class StagingStorageManager @Inject constructor(
         }
 
         val hash = contentHasher.computeFastContentHash(targetFile)
-        val dims = videoMetadataReader.read(targetFile.absolutePath)
+        val dims = videoMetadataReader.read(
+            filePath = targetFile.absolutePath,
+            thumbnailOutFile = File(jobDir, "thumb.jpg"),
+        )
         StagedMediaResult(
             stagedFilePath = targetFile.absolutePath,
             sizeBytes = targetFile.length(),
@@ -124,6 +135,9 @@ class StagingStorageManager @Inject constructor(
             width = dims.width,
             height = dims.height,
             reusedExisting = false,
+            thumbnailPath = dims.thumbnailPath,
+            thumbnailWidth = dims.thumbnailWidth,
+            thumbnailHeight = dims.thumbnailHeight,
         )
     }
 
@@ -261,7 +275,7 @@ class StagingStorageManager @Inject constructor(
 class VideoMetadataReader @Inject constructor(
     private val logger: RedactingLogger,
 ) {
-    fun read(filePath: String): VideoDimensions {
+    fun read(filePath: String, thumbnailOutFile: File? = null): VideoDimensions {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(filePath)
@@ -278,10 +292,26 @@ class VideoMetadataReader @Inject constructor(
             } else {
                 width to height
             }
+
+            var thumbPath: String? = null
+            var thumbW = 0
+            var thumbH = 0
+            if (thumbnailOutFile != null) {
+                val frameResult = extractScaledThumbnail(retriever, durationMs, thumbnailOutFile)
+                if (frameResult != null) {
+                    thumbPath = frameResult.first
+                    thumbW = frameResult.second
+                    thumbH = frameResult.third
+                }
+            }
+
             VideoDimensions(
                 durationSeconds = (durationMs / 1000L).toInt().coerceAtLeast(0),
                 width = effectiveWidth.coerceAtLeast(0),
                 height = effectiveHeight.coerceAtLeast(0),
+                thumbnailPath = thumbPath,
+                thumbnailWidth = thumbW,
+                thumbnailHeight = thumbH,
             )
         } catch (t: Throwable) {
             logger.warn("VideoMetadataReader", "Could not extract video dimensions; defaulting to 0", t)
@@ -289,5 +319,56 @@ class VideoMetadataReader @Inject constructor(
         } finally {
             runCatching { retriever.release() }
         }
+    }
+
+    private fun extractScaledThumbnail(
+        retriever: MediaMetadataRetriever,
+        durationMs: Long,
+        outFile: File,
+    ): Triple<String, Int, Int>? = runCatching {
+        val sampleTimeUs = if (durationMs > 2_000L) 1_000_000L else 0L
+        val bitmap: Bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            retriever.getScaledFrameAtTime(
+                sampleTimeUs,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                MAX_THUMBNAIL_DIM_PX,
+                MAX_THUMBNAIL_DIM_PX,
+            )
+        } else {
+            retriever.getFrameAtTime(sampleTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+        } ?: return null
+
+        try {
+            val scaled = scaleDownIfNeeded(bitmap, MAX_THUMBNAIL_DIM_PX)
+            try {
+                outFile.parentFile?.mkdirs()
+                FileOutputStream(outFile).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                }
+                if (outFile.exists() && outFile.length() > 0L) {
+                    Triple(outFile.absolutePath, scaled.width, scaled.height)
+                } else {
+                    null
+                }
+            } finally {
+                if (scaled !== bitmap) scaled.recycle()
+            }
+        } finally {
+            bitmap.recycle()
+        }
+    }.getOrNull()
+
+    private fun scaleDownIfNeeded(src: Bitmap, maxDim: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        if (w <= maxDim && h <= maxDim) return src
+        val ratio = if (w >= h) maxDim.toFloat() / w else maxDim.toFloat() / h
+        val targetW = (w * ratio).toInt().coerceAtLeast(1)
+        val targetH = (h * ratio).toInt().coerceAtLeast(1)
+        return Bitmap.createScaledBitmap(src, targetW, targetH, true)
+    }
+
+    companion object {
+        private const val MAX_THUMBNAIL_DIM_PX = 320
     }
 }

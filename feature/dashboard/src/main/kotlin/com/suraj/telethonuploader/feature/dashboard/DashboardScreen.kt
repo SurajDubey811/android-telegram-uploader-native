@@ -98,7 +98,7 @@ fun DashboardScreen(
     var showStartConfirmation by remember { mutableStateOf(false) }
 
     if (showStartConfirmation) {
-        val channelLabel = state.settings.selectedChannelTitle ?: "Configured Channel"
+        val channelLabel = state.activeFolderChannelTitle ?: state.settings.selectedChannelTitle ?: "Configured Channel"
         val sourcePolicyNote = if (state.settings.deleteSourceAfterUpload) {
             "Original videos will be deleted from phone storage after each confirmed upload."
         } else {
@@ -116,7 +116,9 @@ fun DashboardScreen(
         )
     }
 
-    val isReady = state.authState is TelegramAuthState.Ready && state.settings.selectedChannelId != null
+    val effectiveChannelId = state.activeFolderChannelId ?: state.settings.selectedChannelId
+    val effectiveChannelTitle = state.activeFolderChannelTitle ?: state.settings.selectedChannelTitle
+    val isReady = state.authState is TelegramAuthState.Ready && effectiveChannelId != null
     val canStart = !state.progress.isRunning && state.queueSummary.pendingCount > 0 && isReady
 
     LazyColumn(
@@ -137,7 +139,7 @@ fun DashboardScreen(
                 )
                 KeyValueRow(
                     "Target Channel",
-                    state.settings.selectedChannelTitle ?: "Not selected",
+                    effectiveChannelTitle ?: "Not selected",
                 )
                 if (!isReady) {
                     FilledTonalButton(
@@ -249,6 +251,13 @@ fun DashboardScreen(
                         Text(
                             "${Formatting.formatSpeed(state.progress.currentSpeedBytesPerSec)} • ETA ${Formatting.formatDurationSeconds(state.progress.etaSeconds)}",
                             style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    state.progress.totalQueueEtaSeconds?.takeIf { state.progress.totalInRun > 1 }?.let { queueEta ->
+                        Text(
+                            text = "Queue ETA ${Formatting.formatDurationSeconds(queueEta)} (${Formatting.formatBytes(state.progress.remainingQueueBytes)} left)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                     state.progress.nextStagingFileName?.let { nextName ->

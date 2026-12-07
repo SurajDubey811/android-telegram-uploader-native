@@ -13,6 +13,9 @@ data class VideoDimensions(
     val durationSeconds: Int = 0,
     val width: Int = 0,
     val height: Int = 0,
+    val thumbnailPath: String? = null,
+    val thumbnailWidth: Int = 0,
+    val thumbnailHeight: Int = 0,
 )
 
 data class DiscoveredSafVideo(
@@ -33,6 +36,9 @@ data class StagedMediaResult(
     val width: Int,
     val height: Int,
     val reusedExisting: Boolean,
+    val thumbnailPath: String? = null,
+    val thumbnailWidth: Int = 0,
+    val thumbnailHeight: Int = 0,
 )
 
 data class TelegramSendResult(
@@ -113,6 +119,9 @@ interface TelegramGateway {
         width: Int,
         height: Int,
         onUploadProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> },
+        thumbnailPath: String? = null,
+        thumbnailWidth: Int = 0,
+        thumbnailHeight: Int = 0,
     ): TelegramSendResult
 }
 
@@ -120,6 +129,8 @@ interface UploadStoreGateway {
     suspend fun getById(id: Long): UploadItem?
 
     suspend fun listRunCandidates(includeFailed: Boolean): List<UploadItem>
+
+    suspend fun getActiveScanRoot(): com.suraj.telethonuploader.domain.model.ScanRoot? = null
 
     suspend fun findUploadedByContentHash(contentHash: String): UploadItem?
 

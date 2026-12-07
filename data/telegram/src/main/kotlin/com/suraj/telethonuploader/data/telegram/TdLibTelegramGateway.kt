@@ -490,6 +490,9 @@ class TdLibTelegramGateway @Inject constructor(
         width: Int,
         height: Int,
         onUploadProgress: (uploadedBytes: Long, totalBytes: Long) -> Unit,
+        thumbnailPath: String?,
+        thumbnailWidth: Int,
+        thumbnailHeight: Int,
     ): TelegramSendResult {
         val stagedFile = File(stagedFilePath)
         require(stagedFile.exists() && stagedFile.isFile) { "Staged video missing: $stagedFilePath" }
@@ -571,10 +574,19 @@ class TdLibTelegramGateway @Inject constructor(
         }
 
         try {
+            val inputThumbnail = thumbnailPath
+                ?.takeIf { File(it).exists() && File(it).isFile }
+                ?.let { path ->
+                    TdApi.InputThumbnail(
+                        TdApi.InputFileLocal(path),
+                        thumbnailWidth.coerceAtLeast(0),
+                        thumbnailHeight.coerceAtLeast(0),
+                    )
+                }
             val content = TdApi.InputMessageVideo(
                 /* video = */ TdApi.InputVideo(
                     /* video = */ TdApi.InputFileLocal(stagedFilePath),
-                    /* thumbnail = */ null,
+                    /* thumbnail = */ inputThumbnail,
                     /* cover = */ null,
                     /* startTimestamp = */ 0,
                     /* addedStickerFileIds = */ intArrayOf(),

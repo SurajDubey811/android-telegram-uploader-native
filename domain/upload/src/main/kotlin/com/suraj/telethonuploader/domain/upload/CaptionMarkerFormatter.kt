@@ -1,5 +1,6 @@
 package com.suraj.telethonuploader.domain.upload
 
+import com.suraj.telethonuploader.domain.model.CaptionStyle
 import com.suraj.telethonuploader.domain.model.MediaFilter
 import com.suraj.telethonuploader.domain.model.TelegramLimits
 
@@ -17,17 +18,42 @@ object CaptionMarkerFormatter {
         fileName: String,
         uploadMarker: String,
         maxLen: Int = TelegramLimits.TELEGRAM_CAPTION_MAX_LEN,
+        relativePath: String = "",
+        captionStyle: CaptionStyle = CaptionStyle.FILENAME_AND_MARKER,
     ): String {
-        val cleanName = fileName.trim().ifEmpty { "video" }
         val cleanMarker = uploadMarker.trim()
-        if (cleanMarker.isEmpty()) {
+        if (captionStyle == CaptionStyle.MARKER_ONLY) {
+            return if (cleanMarker.isNotEmpty()) cleanMarker.take(maxLen) else fileName.trim().ifEmpty { "video" }.take(maxLen)
+        }
+        val cleanName = fileName.trim().ifEmpty { "video" }
+        val tagsLine = if (captionStyle == CaptionStyle.FILENAME_SUBFOLDER_TAGS) {
+            buildSubfolderTags(relativePath)
+        } else {
+            ""
+        }
+        val suffix = buildString {
+            if (tagsLine.isNotEmpty()) {
+                append('\n')
+                append(tagsLine)
+            }
+            if (cleanMarker.isNotEmpty()) {
+                append('\n')
+                append(cleanMarker)
+            }
+        }
+        if (suffix.isEmpty()) {
             return cleanName.take(maxLen)
         }
-        val suffix = "\n$cleanMarker"
         if (cleanName.length + suffix.length <= maxLen) {
             return "$cleanName$suffix"
         }
-        val availableForName = (maxLen - suffix.length).coerceAtLeast(0)
+        val markerOnlySuffix = if (cleanMarker.isNotEmpty()) "\n$cleanMarker" else ""
+        val effectiveSuffix = if (cleanName.length + markerOnlySuffix.length <= maxLen || suffix.length >= maxLen) {
+            markerOnlySuffix
+        } else {
+            suffix
+        }
+        val availableForName = (maxLen - effectiveSuffix.length).coerceAtLeast(0)
         if (availableForName == 0) {
             return cleanMarker.take(maxLen)
         }
@@ -43,6 +69,22 @@ object CaptionMarkerFormatter {
         } else {
             cleanName.take(availableForName)
         }
-        return "$truncatedName$suffix".take(maxLen)
+        return "$truncatedName$effectiveSuffix".take(maxLen)
+    }
+
+    internal fun buildSubfolderTags(relativePath: String): String {
+        val normalized = relativePath.replace('\\', '/').trim('/')
+        val segments = normalized.split('/').dropLast(1) // exclude filename
+        if (segments.isEmpty()) return ""
+        return segments
+            .mapNotNull { seg ->
+                val sanitized = seg.trim()
+                    .replace(Regex("[^A-Za-z0-9_]+"), "_")
+                    .trim('_')
+                if (sanitized.isEmpty()) null else "#$sanitized"
+            }
+            .distinct()
+            .take(5)
+            .joinToString(" ")
     }
 }

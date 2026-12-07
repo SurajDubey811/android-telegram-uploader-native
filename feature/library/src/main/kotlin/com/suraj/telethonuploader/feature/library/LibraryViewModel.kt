@@ -4,10 +4,13 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.suraj.telethonuploader.core.common.Formatting
+import com.suraj.telethonuploader.data.repository.AuthRepository
+import com.suraj.telethonuploader.data.repository.SettingsRepository
 import com.suraj.telethonuploader.data.repository.UploadRepository
 import com.suraj.telethonuploader.domain.model.DryRunReport
 import com.suraj.telethonuploader.domain.model.ScanRoot
 import com.suraj.telethonuploader.domain.model.ScanSummary
+import com.suraj.telethonuploader.domain.model.TargetChannel
 import com.suraj.telethonuploader.domain.model.UploadItem
 import com.suraj.telethonuploader.domain.model.UploadStatus
 import com.suraj.telethonuploader.domain.usecase.DryRunUseCase
@@ -23,6 +26,7 @@ import javax.inject.Inject
 
 data class LibraryUiState(
     val activeRoot: ScanRoot? = null,
+    val recentRoots: List<ScanRoot> = emptyList(),
     val videos: List<UploadItem> = emptyList(),
     val searchQuery: String = "",
     val isScanning: Boolean = false,
@@ -33,11 +37,16 @@ data class LibraryUiState(
     val deleteStatusMessage: String? = null,
     val dryRunReport: DryRunReport? = null,
     val errorMessage: String? = null,
+    val defaultChannelTitle: String? = null,
+    val availableChannels: List<TargetChannel> = emptyList(),
+    val isLoadingChannels: Boolean = false,
 )
 
 @HiltViewModel
 class LibraryViewModel @Inject constructor(
     private val uploadRepository: UploadRepository,
+    private val authRepository: AuthRepository,
+    settingsRepository: SettingsRepository,
     private val scanFolderUseCase: ScanFolderUseCase,
     private val dryRunUseCase: DryRunUseCase,
 ) : ViewModel() {
@@ -49,14 +58,34 @@ class LibraryViewModel @Inject constructor(
     private val deleteMessageFlow = MutableStateFlow<String?>(null)
     private val dryRunFlow = MutableStateFlow<DryRunReport?>(null)
     private val errorFlow = MutableStateFlow<String?>(null)
+    private val availableChannelsFlow = MutableStateFlow<List<TargetChannel>>(emptyList())
+    private val loadingChannelsFlow = MutableStateFlow(false)
 
     val uiState: StateFlow<LibraryUiState> = combine(
         uploadRepository.scanRoots,
         uploadRepository.activeRootItems,
         queryFlow,
-        combine(scanningFlow, deletingFlow) { s, d -> s to d },
-        combine(lastSummaryFlow, deleteMessageFlow, dryRunFlow, errorFlow) { s, del, d, e -> Quad(s, del, d, e) },
-    ) { roots, items, query, flags, extra ->
+        combine(scanningFlow, deletingFlow, loadingChannelsFlow) { s, d, c -> Triple(s, d, c) },
+        combine(
+            lastSummaryFlow,
+            deleteMessageFlow,
+            dryRunFlow,
+            errorFlow,
+        ) { s, del, d, e -> Quad(s, del, d, e) },
+        combine(settingsRepository.settingsFlow, availableChannelsFlow) { st, ch -> st to ch },
+    ) { arr ->
+        @Suppress("UNCHECKED_CAST")
+        val roots = arr[0] as List<ScanRoot>
+        @Suppress("UNCHECKED_CAST")
+        val items = arr[1] as List<UploadItem>
+        val query = arr[2] as String
+        @Suppress("UNCHECKED_CAST")
+        val flags = arr[3] as Triple<Boolean, Boolean, Boolean>
+        @Suppress("UNCHECKED_CAST")
+        val extra = arr[4] as Quad<ScanSummary?, String?, DryRunReport?, String?>
+        @Suppress("UNCHECKED_CAST")
+        val settingsAndChannels = arr[5] as Pair<com.suraj.telethonuploader.domain.model.UploadSettings, List<TargetChannel>>
+
         val filtered = if (query.isBlank()) {
             items
         } else {
@@ -70,16 +99,20 @@ class LibraryViewModel @Inject constructor(
         }
         LibraryUiState(
             activeRoot = roots.firstOrNull { it.isActive } ?: roots.firstOrNull(),
+            recentRoots = roots,
             videos = filtered,
             searchQuery = query,
             isScanning = flags.first,
             isDeletingUploaded = flags.second,
+            isLoadingChannels = flags.third,
             deletableUploadedCount = deletable.size,
             deletableUploadedBytes = deletable.sumOf { it.sizeBytes },
             lastScanSummary = extra.first,
             deleteStatusMessage = extra.second,
             dryRunReport = extra.third,
             errorMessage = extra.fourth,
+            defaultChannelTitle = settingsAndChannels.first.selectedChannelTitle,
+            availableChannels = settingsAndChannels.second,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -107,6 +140,34 @@ class LibraryViewModel @Inject constructor(
     fun rescanActiveRoot() {
         val activeUri = uiState.value.activeRoot?.treeUri ?: return
         scanSelectedTree(Uri.parse(activeUri))
+    }
+
+    fun switchFolder(treeUri: String) {
+        viewModelScope.launch {
+            scanningFlow.value = true
+            errorFlow.value = null
+            runCatching { uploadRepository.switchActiveFolder(treeUri) }
+                .onSuccess { lastSummaryFlow.value = it }
+                .onFailure { errorFlow.value = it.message ?: "Failed switching folder" }
+            scanningFlow.value = false
+        }
+    }
+
+    fun loadChannelsForPicker() {
+        viewModelScope.launch {
+            loadingChannelsFlow.value = true
+            runCatching { authRepository.listWritableChannels() }
+                .onSuccess { availableChannelsFlow.value = it }
+                .onFailure { errorFlow.value = it.message ?: "Unable to load Telegram channels" }
+            loadingChannelsFlow.value = false
+        }
+    }
+
+    fun setActiveFolderChannel(channel: TargetChannel?) {
+        val activeUri = uiState.value.activeRoot?.treeUri ?: return
+        viewModelScope.launch {
+            uploadRepository.setFolderTargetChannel(activeUri, channel)
+        }
     }
 
     fun runDryRun() {

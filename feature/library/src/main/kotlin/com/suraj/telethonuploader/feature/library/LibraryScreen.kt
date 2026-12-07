@@ -26,6 +26,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -37,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,7 @@ import com.suraj.telethonuploader.core.ui.EmptyStateCard
 import com.suraj.telethonuploader.core.ui.KeyValueRow
 import com.suraj.telethonuploader.core.ui.SectionCard
 import com.suraj.telethonuploader.core.ui.StatusBadge
+import com.suraj.telethonuploader.domain.model.TargetChannel
 import com.suraj.telethonuploader.domain.model.UploadStatus
 
 @Composable
@@ -67,6 +70,9 @@ fun LibraryRoute(
         state = state,
         onPickFolder = { treePickerLauncher.launch(null) },
         onRescan = viewModel::rescanActiveRoot,
+        onSwitchFolder = viewModel::switchFolder,
+        onOpenChannelPicker = viewModel::loadChannelsForPicker,
+        onSelectFolderChannel = viewModel::setActiveFolderChannel,
         onDryRun = viewModel::runDryRun,
         onDismissDryRun = viewModel::dismissDryRun,
         onDeleteUploaded = viewModel::deleteUploadedFromPhone,
@@ -80,12 +86,58 @@ fun LibraryScreen(
     state: LibraryUiState,
     onPickFolder: () -> Unit,
     onRescan: () -> Unit,
+    onSwitchFolder: (String) -> Unit = {},
+    onOpenChannelPicker: () -> Unit = {},
+    onSelectFolderChannel: (TargetChannel?) -> Unit = {},
     onDryRun: () -> Unit,
     onDismissDryRun: () -> Unit,
     onDeleteUploaded: () -> Unit,
     onSearchChanged: (String) -> Unit,
 ) {
     var showDeleteConfirmation by remember { mutableStateOf(false) }
+    var showChannelPicker by remember { mutableStateOf(false) }
+
+    if (showChannelPicker) {
+        AlertDialog(
+            onDismissRequest = { showChannelPicker = false },
+            title = { Text("Folder Target Channel") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Choose a specific channel for \"${state.activeRoot?.displayName ?: "Folder"}\", or use your default channel (${state.defaultChannelTitle ?: "None"}).",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onSelectFolderChannel(null)
+                            showChannelPicker = false
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Use Default (${state.defaultChannelTitle ?: "Not Set"})")
+                    }
+                    if (state.isLoadingChannels) {
+                        CircularProgressIndicator()
+                    } else {
+                        state.availableChannels.take(10).forEach { channel ->
+                            FilledTonalButton(
+                                onClick = {
+                                    onSelectFolderChannel(channel)
+                                    showChannelPicker = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(channel.username?.let { "@$it (${channel.title})" } ?: channel.title)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChannelPicker = false }) { Text("Close") }
+            },
+        )
+    }
 
     if (showDeleteConfirmation) {
         ConfirmationDialog(
@@ -130,6 +182,51 @@ fun LibraryScreen(
                         ?: "Select Downloads/1DMP/Videos or any nested folder via Android Storage Access Framework.",
                     style = MaterialTheme.typography.bodyMedium,
                 )
+                state.activeRoot?.let { root ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val channelLabel = root.targetChannelLabel
+                            ?: state.defaultChannelTitle?.let { "$it (Default)" }
+                            ?: "Not configured"
+                        Text(
+                            text = "Target: $channelLabel",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = {
+                                onOpenChannelPicker()
+                                showChannelPicker = true
+                            },
+                            enabled = !state.isScanning,
+                        ) {
+                            Text("Change Channel")
+                        }
+                    }
+                }
+                if (state.recentRoots.size > 1) {
+                    Text(
+                        text = "Recent Folders",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        state.recentRoots.forEach { root ->
+                            FilterChip(
+                                selected = root.isActive,
+                                onClick = { if (!root.isActive && !state.isScanning) onSwitchFolder(root.treeUri) },
+                                label = { Text("${root.displayName} (${root.lastFileCount})") },
+                            )
+                        }
+                    }
+                }
                 state.lastScanSummary?.let { scan ->
                     Text(
                         text = "Last scan: ${scan.totalFound} total • ${scan.newlyAdded} new • ${scan.alreadyUploaded} uploaded • ${Formatting.formatBytes(scan.totalBytes)}",
